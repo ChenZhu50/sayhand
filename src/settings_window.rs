@@ -288,8 +288,6 @@ struct Window {
     ear: Option<Ear>,
     hooks: Option<Hooks>,
     login: Option<tokio::task::AbortHandle>,
-    /// Somebody else signed in than the last time. The next try may be anybody.
-    anybody: Arc<std::sync::atomic::AtomicBool>,
 }
 
 thread_local! {
@@ -424,16 +422,19 @@ impl Window {
                 });
             }
             "login" => {
-                let (app, anybody, mics) = (self.app.clone(), self.anybody.clone(), self.mics.clone().unwrap_or_default());
+                if let Some(login) = self.login.take() {
+                    login.abort();
+                }
+                let fresh = m["fresh"].as_bool().unwrap_or(false);
+                let (app, mics) = (self.app.clone(), self.mics.clone().unwrap_or_default());
                 self.login = Some(self.later(async move {
                     let first = !app.accounts().ready();
-                    let done = chatgpt::login(anybody.swap(false, Ordering::Relaxed)).await.and_then(|_| app.accounts().signed_in());
+                    let done = chatgpt::login(fresh).await.and_then(|_| app.accounts().signed_in());
                     match done {
                         Ok(()) => connected(&app, &mics, "plan", first),
                         Err(e) => {
                             let other = format!("{e:#}").contains("另一个账号");
-                            anybody.store(other, Ordering::Relaxed);
-                            json!({"say": "failed", "why": if other { t("登录的是另一个账号", "That is a different account") } else { t("登录失败", "Sign-in failed") }})
+                            json!({"say": "failed", "why": if other { t("请选择「更换账号或工作区」", "Choose “Switch account or workspace”") } else { t("登录失败", "Sign-in failed") }})
                         }
                     }
                 }));
@@ -718,7 +719,7 @@ fn inside(app: Arc<App>) -> Result<()> {
             return Err(e.context(t("无法打开设置窗口", "The settings window can’t be opened")));
         }
     };
-    WINDOW.set(Some(Window { app, hwnd, controller: controller.clone(), web: web.clone(), news: channel(), mics: None, ready: false, ear: None, hooks: None, login: None, anybody: Arc::default() }));
+    WINDOW.set(Some(Window { app, hwnd, controller: controller.clone(), web: web.clone(), news: channel(), mics: None, ready: false, ear: None, hooks: None, login: None }));
     WINDOW.with_borrow(|x| {
         let x = x.as_ref().expect("just set");
         x.look_for_mics();

@@ -156,7 +156,7 @@ button.row:active kbd,.keys.new kbd{transform:translateY(2px);box-shadow:0 0 0 1
 const NAMES = { deepseek: "DeepSeek", api: "OpenAI API" };
 const WORDS = {
   zh: {
-    plan: "ChatGPT 订阅", next: "继续", skip: "跳过", start: "开始", back: "返回", done: "完成", cancel: "取消", later: "稍后",
+    plan: "ChatGPT 订阅", switchPlan: "更换账号或工作区", next: "继续", skip: "跳过", start: "开始", back: "返回", done: "完成", cancel: "取消", later: "稍后",
     connect: "连接", connecting: "正在连接…", connected: "已连接", connectTitle: "连接账号", getKey: "获取 API Key", paste: "粘贴", privacy: "隐私", browser: "在浏览器中继续", plango: "使用 ChatGPT 继续", planok: "已连接 ChatGPT 订阅", usage: "管理用量", swap: "更换 API Key", cut: "断开连接", out: "退出登录", balance: "余额",
     model: "模型", speed: "速度", normal: "普通", quick: "快速", pointer: "鼠标速度", slow: "慢", fast: "快", language: "语言", prefs: "偏好", account: "账号", reset: "恢复默认", resetSure: "恢复默认设置？", restore: "恢复", restored: "已恢复", agent: "让 AI 帮你改", copied: "已复制",
     mic: "麦克风", mics: "系统默认", nomic: "没有麦克风", quiet: "没有声音", way: "说话方式", key: "按住说话", open: "直接说话", hot: "快捷键", press: "按下想用的键", badkey: "这个键不能用", hears: "语音识别", off: "关闭",
@@ -165,7 +165,7 @@ const WORDS = {
     ideas: [["干活更积极", "干活更积极"], ["少说话", "少说话"], ["多等我确认", "多等我确认，动手前先问我"], ["主要教我怎么做", "主要教我怎么做，不要替我操作"], ["默认用…浏览器", "默认用 … 浏览器"]],
   },
   en: {
-    plan: "ChatGPT plan", next: "Continue", skip: "Skip", start: "Start", back: "Back", done: "Done", cancel: "Cancel", later: "Later",
+    plan: "ChatGPT plan", switchPlan: "Switch account or workspace", next: "Continue", skip: "Skip", start: "Start", back: "Back", done: "Done", cancel: "Cancel", later: "Later",
     connect: "Connect", connecting: "Connecting…", connected: "Connected", connectTitle: "Connect an account", getKey: "Get an API key", paste: "Paste", privacy: "Privacy", browser: "Continue in your browser", plango: "Continue with ChatGPT", planok: "ChatGPT plan connected", usage: "Manage usage", swap: "Change API key", cut: "Disconnect", out: "Sign out", balance: "Balance",
     model: "Model", speed: "Speed", normal: "Normal", quick: "Fast", pointer: "Pointer speed", slow: "Slow", fast: "Fast", language: "Language", prefs: "Preferences", account: "Account", reset: "Restore defaults", resetSure: "Restore defaults?", restore: "Restore", restored: "Restored", agent: "Let your AI change it", copied: "Copied",
     mic: "Microphone", mics: "System default", nomic: "No microphone", quiet: "No sound", way: "How to talk", key: "Hold to talk", open: "Just talk", hot: "Shortcut", press: "Press a key", badkey: "This key can’t be used", hears: "Speech recognition", off: "Off",
@@ -376,6 +376,7 @@ const PAGES = {
         mine
           ? ["plan", "api"].map((x) => accountRow(x, state.gpt === x && state.acc[x], state.acc[x], () => (state.acc[x] ? state.gpt !== x && choose("gpt", x, "", x) : ask(x, "account"))))
           : accountRow("deepseek", state.acc.deepseek, state.acc.deepseek, () => state.acc.deepseek || ask("deepseek", "account")),
+        plan && there && el("button", { class: "row", id: "switch-plan", onclick: () => ask("plan", "account") }, el("span", { class: "fill" }, w("switchPlan")), icon("more")),
         plan && there && el("button", { class: "row", id: "voice", onclick: () => move({ page: "voice" }) }, el("span", {}, w("hears")), el("span", { class: "note" }, state.voice ? name(state.voice) : w("off")), icon("more")),
         !mine && there && balance && el("div", { class: "row" }, el("span", { class: "fill" }, w("balance")), el("span", { class: "note" }, balance))),
       there && el("div", { class: "low" },
@@ -414,11 +415,18 @@ const PAGES = {
     ];
   },
 
-  login: () => [
-    el("div", { class: "mid" }, el("h1", {}, w("plan")),
-      view.busy ? el("p", { style: "margin:0;line-height:44px;font-size:14px;color:var(--sub)" }, w("browser")) : view.wrong ? el("p", { class: "bad", role: "alert", style: "margin:0;line-height:44px" }, view.wrong) : text(w("privacy"), () => tell("open", { what: "privacy" }))),
-    view.busy ? go(w("cancel"), () => { tell("cancel"); move({ busy: false }); }, { class: "go plain" }) : go(w("plango"), () => { tell("login"); move({ busy: true, wrong: "" }); }),
-  ],
+  login: () => {
+    const login = (fresh) => {
+      tell("login", { fresh });
+      move({ busy: true, switching: fresh, wrong: "" });
+    };
+    return [
+      el("div", { class: "mid" }, el("h1", {}, w("plan")),
+        view.busy ? el("p", { style: "margin:0;line-height:44px;font-size:14px;color:var(--sub)" }, w("browser")) : view.wrong ? el("p", { class: "bad", role: "alert", style: "margin:0;line-height:44px" }, view.wrong) : text(w("privacy"), () => tell("open", { what: "privacy" }))),
+      state.registered && !state.acc.plan && !(view.busy && view.switching) && text(w("switchPlan"), () => login(true), { id: "switch-plan", style: "align-self:center" }),
+      view.busy ? go(w("cancel"), () => { tell("cancel"); move({ busy: false }); }, { class: "go plain" }) : go(w(state.acc.plan ? "switchPlan" : "plango"), () => login(state.acc.plan)),
+    ];
+  },
 
   linked: () => [
     el("div", { class: "mid" }, el("h1", {}, w("planok")), text(w("usage"), () => tell("open", { what: "usage" }))),
@@ -489,10 +497,10 @@ function grab() {
 function move(to) {
   if (view.grab) tell("grab", { on: false });
   const from = view.page;
+  if (from === "login" && view.busy && to.page && to.page !== "login" && to.page !== "linked") tell("cancel");
   if (to.page && to.page !== from) view = { ...view, busy: false, wrong: "", sure: "", said: "", key: "", as: "" };
   view.grab = false;
   if (to.page && to.page !== from) view.pick = false;
-  if (from === "login" && view.busy && to.page && to.page !== "login") tell("cancel");
   const other = to.page && to.page !== from;
   if (other) document.getElementById("page").classList.toggle("back", BACK[from]?.() === to.page);
   view = { ...view, ...to };

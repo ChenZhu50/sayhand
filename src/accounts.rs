@@ -229,6 +229,7 @@ impl Accounts {
         json!({
             "use": if cfg.provider.api == Api::DeepSeek { "deepseek" } else { "gpt" },
             "gpt": account.name(),
+            "registered": chatgpt::registered(),
             "voice": voice(&openai, has).map_or("", Who::name),
             "acc": {"deepseek": has.deepseek, "plan": has.plan, "api": has.api},
             "lang": cfg.lang().name(),

@@ -178,6 +178,8 @@ In this order:
 
 This uses OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc), which is offered for open-source projects and for personal projects that run locally. It is a preview, for Plus and Pro.
 
+To switch accounts or workspaces, choose **Switch account or workspace** on the GPT page under Settings → Account. If the browser denies access after you sign out, return to the SayHand sign-in page and choose the same option. Sign in on the newly opened page.
+
 Requests count against your own plan; see your [usage](https://chatgpt.com/settings/usage). The same screenshot request took 0.36 s longer in the median than with an API key (12 pairs). When the limit of the plan is reached the session ends; the program never switches to a paid API key by itself. OpenAI's [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) apply, for example: only your own account, no sharing or reselling.
 
 </details>
