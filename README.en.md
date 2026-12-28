@@ -223,6 +223,10 @@ Install and set up SayHand (https://github.com/Lenfaa/SayHand) on my Windows PC.
 
 </details>
 
+## Author
+
+SayHand was designed and developed by [Lenfaa](https://github.com/Lenfaa).
+
 ## License
 
 [MIT](LICENSE). Not affiliated with or endorsed by OpenAI or DeepSeek. Product names belong to their owners.
