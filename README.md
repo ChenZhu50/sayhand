@@ -182,6 +182,8 @@ API key 按用量收费，和 ChatGPT 订阅分开计算，账户里要有余额
 
 使用 OpenAI 的 [Sign in with ChatGPT](https://developers.openai.com/siwc)，官方允许开源项目和在本机运行的个人项目使用。该功能是预览版，支持 Plus 和 Pro。
 
+要换账号或工作区，在「设置 → 账号」的 GPT 页面选择「更换账号或工作区」。如果退出后浏览器提示「此账户无法访问此应用」，回到 SayHand 的登录页也能选择这一项，再在新打开的页面中登录。
+
 请求计入你自己的订阅，可查看[用量](https://chatgpt.com/settings/usage)。同样的截图请求，中位数比 API key 慢 0.36 秒（12 对）。额度用完时会话结束，程序不会自行改用付费的 API key。须遵守 OpenAI 的[条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)，例如只能用自己的账号，不能共用或转售。
 
 </details>

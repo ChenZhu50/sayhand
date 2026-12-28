@@ -118,6 +118,26 @@ impl Store {
         std::fs::rename(&part, &self.0).with_context(|| format!("无法写入 {}", self.0.display()))
     }
 
+    // 换号只沿用本机标识。浏览器取消或授权失败时，原账号仍可使用。
+    async fn for_login(&self, fresh: bool) -> Result<Saved> {
+        let _alone = self.lock().await?;
+        let mut s = self.load()?.unwrap_or_default();
+        if s.host.is_empty() {
+            s.host = format!("urn:uuid:{}", uuid());
+            self.save(&s)?;
+        }
+        Ok(if fresh { Saved { host: s.host, ..Default::default() } } else { s })
+    }
+
+    fn finish_login(&self, s: &mut Saved, v: &Value) -> Result<()> {
+        s.scopes.clear();
+        s.take(v)?;
+        if !s.scopes.iter().any(|x| x == DIRECT) {
+            bail!("未授权使用订阅，{LOGIN} 并在网页上同意");
+        }
+        self.save(s)
+    }
+
     /// Only one program at a time may renew: every renewal makes the token before it useless.
     async fn lock(&self) -> Result<File> {
         std::fs::create_dir_all(self.0.parent().context("没有文件夹")?)?;
@@ -552,14 +572,7 @@ fn uuid() -> String {
 /// Sign in with the user's browser. `fresh`: another account, registered anew.
 pub async fn login(fresh: bool) -> Result<Arc<Plan>> {
     let store = Store::usual()?;
-    let mut s = store.load()?.unwrap_or_default();
-    if s.host.is_empty() {
-        s.host = format!("urn:uuid:{}", uuid());
-    }
-    store.save(&s)?;
-    if fresh {
-        s = Saved { host: s.host, ..Default::default() };
-    }
+    let mut s = store.for_login(fresh).await?;
     let (http, attempt) = (http()?, Attempt::new());
     let listener = TcpListener::bind("127.0.0.1:0").await.context("无法监听本地端口")?;
     let redirect = format!("http://127.0.0.1:{}{BACK}", listener.local_addr()?.port());
@@ -573,9 +586,11 @@ pub async fn login(fresh: bool) -> Result<Arc<Plan>> {
 
     let _alone = store.lock().await?;
     if s.client.is_empty() {
-        // kept even if the rest fails, so that the next try does not register another program
         s.client = client;
-        store.save(&s)?;
+        // 初次注册可保留客户端标识，换号时则等新凭据校验通过后再写入。
+        if !fresh {
+            store.save(&s)?;
+        }
     }
     let form = [
         ("grant_type", "authorization_code"),
@@ -596,13 +611,7 @@ pub async fn login(fresh: bool) -> Result<Arc<Plan>> {
         bail!("登录的是另一个账号，原登录保持不变。更换账号请运行 {APP} login --new");
     }
     (s.subject, s.email) = (subject.into(), who["email"].as_str().unwrap_or("").into());
-    s.scopes.clear();
-    let taken = s.take(&v);
-    store.save(&s)?;
-    if !s.scopes.iter().any(|x| x == DIRECT) {
-        bail!("未授权使用订阅，{LOGIN} 并在网页上同意");
-    }
-    taken?;
+    store.finish_login(&mut s, &v)?;
     println!("已登录：{}", if s.email.is_empty() { "ChatGPT" } else { &s.email });
     Plan::with(store, s)
 }
@@ -624,6 +633,10 @@ pub async fn logout() -> Result<()> {
         println!("OpenAI 未确认撤销，可在 ChatGPT 设置中移除 {APP}。");
     }
     Ok(())
+}
+
+pub fn registered() -> bool {
+    Store::usual().and_then(|store| store.load()).is_ok_and(|s| s.is_some_and(|s| !s.client.is_empty()))
 }
 
 /// Somebody is signed in and has agreed to the use of the plan. Does not go online.
@@ -775,6 +788,33 @@ pub mod tests {
         let none = B64.encode(r#"{"alg":"none","kid":"k1"}"#);
         assert!(ok(&format!("{none}.{}.", parts[1]), "oaiapp_1", "n1", 1000010).is_err(), "not signed at all");
         assert!(identity(JWT, &json!({"keys": []}), "oaiapp_1", "n1", 1000010).is_err());
+    }
+
+    #[tokio::test]
+    async fn changing_accounts_keeps_the_old_login_until_the_new_one_is_ready() {
+        let (plan, dir) = signed_in("switch", 3600, "");
+        let store = &plan.store;
+        let old = store.for_login(false).await.unwrap();
+        let mut next = store.for_login(true).await.unwrap();
+        assert!(!old.host.is_empty() && old.host == next.host);
+        assert!(next.client.is_empty() && next.subject.is_empty() && next.refresh.is_empty());
+        let url = Attempt::new().url(&next, "http://127.0.0.1:5000/auth/callback").unwrap();
+        assert!(url.query_pairs().any(|(k, v)| k == "client_id" && v == NEWCOMER));
+        next.client = "oaiapp_2".into();
+        assert!(store.finish_login(&mut next, &json!({})).is_err());
+        let mut tokens = json!({"access_token":"new", "refresh_token":"r2", "expires_in":3600, "token_type":"Bearer", "scope":"openid"});
+        assert!(store.finish_login(&mut next, &tokens).is_err());
+        let kept = store.for_login(false).await.unwrap();
+        assert_eq!((kept.client.as_str(), kept.refresh.as_str()), ("oaiapp_1", "r1"));
+        tokens["scope"] = json!(DIRECT);
+        store.finish_login(&mut next, &tokens).unwrap();
+        let mut saved = store.load().unwrap().unwrap();
+        assert_eq!((saved.client.as_str(), saved.refresh.as_str()), ("oaiapp_2", "r2"));
+        saved.sign_out();
+        store.save(&saved).unwrap();
+        assert_eq!(store.for_login(false).await.unwrap().client, "oaiapp_2");
+        assert!(store.for_login(true).await.unwrap().client.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
