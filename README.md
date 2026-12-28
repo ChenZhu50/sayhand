@@ -227,6 +227,10 @@ $env:RUST_TEST_THREADS = 4; cargo test
 
 </details>
 
+## 作者
+
+SayHand 由 [Lenfaa（冷饭）](https://github.com/Lenfaa) 设计和开发。
+
 ## 许可证
 
 [MIT](LICENSE)。本项目与 OpenAI、DeepSeek 无关联，也未获其认可。产品名称归各自所有者。
