@@ -28,6 +28,7 @@ mod input_hook;
 mod key;
 mod keys;
 mod ledger;
+mod laps;
 mod level_meter;
 mod listener;
 mod live_rtc;
@@ -41,6 +42,7 @@ mod proxy;
 mod replay;
 mod settings_window;
 mod sim;
+mod snaps;
 mod start_menu;
 mod track;
 mod transcriber;
@@ -467,6 +469,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
         hurried: false,
         rested: false,
         drifted: false,
+        notes: Default::default(),
         next: next.clone(),
         follows: false,
         grip: executor::Grip::default(),
@@ -520,6 +523,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     }
     let shown: Vec<_> = view.displays().iter().map(|d| format!("{}x{} at {},{} {}%", d.w, d.h, d.x, d.y, d.scale)).collect();
     log.ev("start", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "provider": cfg.provider.name, "model": cfg.provider.model, "tier": cfg.provider.tier, "effort": cfg.provider.effort, "whole": whole, "execute": execute, "autostart": autostart, "elevated": input::we_are_elevated(), "displays": shown}));
+    log.ev("settings", cfg.for_the_log());
     if sim.is_none() && screens {
         println!("显示器：{}，跟随前台窗口", view.displays().len());
     }

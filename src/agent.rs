@@ -15,6 +15,8 @@ use crate::level_meter::{Hint, Monitor, db};
 use crate::overlay::{Bar, Press, Tip};
 use crate::{keys, say, ui};
 use crate::log::Log;
+use crate::laps::Laps;
+use crate::snaps::Snaps;
 use crate::frame_history::Pages;
 use crate::sim::Sim;
 use crate::phrases;
@@ -655,6 +657,19 @@ struct Queued {
     target: Option<Pressed>,
 }
 
+/// Only for the log: would it have been right to press all the same?
+struct HeldBack {
+    step: usize,
+    at: Instant,
+    point: (i32, i32),
+}
+
+/// For the log.
+fn told_in_numbers(r: Option<crate::frame::Recolored>) -> serde_json::Value {
+    let short = |v: f64| (v * 100.0).round() / 100.0;
+    r.map_or(serde_json::Value::Null, |r| json!({"changed": short(r.changed), "alike": r.alike.map(short), "contrast": [short(r.contrast.0), short(r.contrast.1)], "shift": r.shift.map(short)}))
+}
+
 fn close_by(p: (i32, i32), q: (i32, i32)) -> bool {
     (p.0 - q.0).abs() <= 16 && (p.1 - q.1).abs() <= 16
 }
@@ -811,6 +826,12 @@ pub struct Agent {
     head: Option<Head>,
     /// Answers that were given up before their end; it may still come.
     tails: BTreeMap<u64, overtaken::Tail>,
+    /// Answers that nobody waits for any more, but that are given to their end: why they were given up. For the log.
+    gone: BTreeMap<u64, &'static str>,
+    laps: Laps,
+    snaps: Snaps,
+    /// A press that was held back because its target had changed.
+    held_back: Option<HeldBack>,
     /// What became of steps that were not even begun: the answer, the function call, the kind of step, the result.
     fates: Vec<(u64, String, String, String)>,
     /// A question that waits for the end of the answer it follows from.
@@ -936,6 +957,7 @@ fn usual_text(screen: (u32, u32), scale: f32, sent: (u32, u32)) -> String {
 impl Agent {
     pub fn new(p: Parts) -> Self {
         let now = Instant::now();
+        let snaps = Snaps::start(&p.cfg.log);
         let Parts { cfg, view, log, ledger, vision, store, pages, generation, next, tip, jobs, tx, ink, opts, hearing, memory } = p;
         let practice = !opts.execute && opts.sim.is_none();
         let news = tx.clone();
@@ -967,6 +989,10 @@ impl Agent {
             flights: BTreeMap::new(),
             head: None,
             tails: BTreeMap::new(),
+            gone: BTreeMap::new(),
+            laps: Laps::default(),
+            snaps,
+            held_back: None,
             fates: vec![],
             held: None,
             line_failures: 0,
@@ -1575,6 +1601,7 @@ impl Agent {
         t.phrase_checked = false;
         if !t.nothing_new(text) {
             t.unseen.get_or_insert(now);
+            self.laps.words(began, ended);
         }
         (t.last_heard, t.touched) = (ended, now);
         // what is done is not taken up again for the tail of its sentence
@@ -1775,6 +1802,7 @@ impl Agent {
     /// Words that were not meant for us go. Every place in the text that somebody keeps has to go back with them.
     fn forget_talk(&mut self) {
         self.task.forget_talk();
+        self.laps.forget();
         let (id, len) = (self.task.id, self.task.heard.len());
         self.live_decisions.forgot(id, len);
         if let Some(p) = &mut self.paused {
@@ -1865,6 +1893,9 @@ impl Agent {
         };
         let head = self.head.take_if(|_| conn.is_none());
         self.dirty = false;
+        if !looks {
+            self.laps.asked();
+        }
         (self.look, self.before_click, self.task.again) = (None, None, None);
         self.looked = Instant::now();
         let spent = self.ledger.model();
@@ -2205,9 +2236,15 @@ impl Agent {
             if !f.quick && !f.used {
                 let mut v = f.so_far(id, &self.log);
                 (v["for"], v["asked"]) = (why.into(), f.why.into());
+                if !why.is_empty() {
+                    self.laps.given_up();
+                }
+                if why == overtaken::WINDOW {
+                    self.snaps.keep(&self.log, id, "voided", [("asked", Some(f.basis.frame.clone())), ("now", self.store.latest())]);
+                }
                 self.log.ev("given_up", v);
             }
-            self.see_out(id, &f);
+            self.see_out(id, &f, why);
         }
     }
 
@@ -2426,7 +2463,7 @@ impl Agent {
             self.log.ev("won", json!({"id": id, "ms": ms, "plain": plain, "left": left}));
         }
         let others: Vec<_> = self.flights.extract_if(.., |k, _| *k != id).collect();
-        others.iter().for_each(|(k, f)| self.see_out(*k, f));
+        others.iter().for_each(|(k, f)| self.see_out(*k, f, "another came first"));
         self.halted = false;
         // whatever is given up is given up with a new number, so what is held down for the next answer stays down
         let generation = self.generation.load(Ordering::Relaxed);
@@ -2633,6 +2670,13 @@ impl Agent {
                 if f.won || self.one_lane() {
                     self.adopt(id, f.known.clone(), place, calls, tokens);
                 }
+                if !f.quick && !f.used && waits == Some(WaitFor::Screen) && matches!(f.why, "next step" | "screen")
+                    && let Some(ms) = self.laps.after_a_step(f.basis.frame.at.max(f.known.asked))
+                {
+                    // the picture was taken too early, and the model says so
+                    self.log.ev("too_early", json!({"id": id, "asked": f.why, "after_step_ms": ms}));
+                    self.snaps.keep(&self.log, id, "early", [("asked", Some(f.basis.frame.clone())), ("now", self.store.latest())]);
+                }
                 self.account(&f, usd);
                 self.flight_over(id, f.why, waits, Some(&f.basis.frame));
                 if let Some((_, why)) = self.held.take() {
@@ -2828,9 +2872,12 @@ impl Agent {
         let q = Duration::from_millis(self.cfg.screen.quiet_ms);
         let patient = Settle::patient(q);
         let (since, s) = if news { (now - q, Settle { first: q, max: patient.max + q, ..patient }) } else { (now, patient) };
+        let log = self.log.clone();
         std::thread::spawn(move || {
-            store.settle(since, s, || false);
+            let t0 = Instant::now();
+            let over = store.wait(since, s, || false);
             let _ = tx.send(Ev::ScreenWaited(task));
+            log.ev("waited", json!({"ms": t0.elapsed().as_millis() as u64, "over": over.name(), "news": news}));
         });
     }
 
@@ -2861,6 +2908,11 @@ impl Agent {
         let Some(f) = self.flights.get(&flight) else { return false };
         let (asked, why, mut frame) = (f.t0, f.why, f.basis.frame.clone());
         if self.marking.as_ref().is_none_or(|m| m.flight != flight) {
+            if !after_marks(why) && !matches!(a, Action::Erase { only: false, .. })
+                && let Some(v) = self.laps.shown(flight, asked)
+            {
+                self.log.ev("first_act", v);
+            }
             self.marking = Some(Marking { flight, why, open: None, reply: None, drew: false, only_wiped: true });
         }
         if matches!(a, Action::Reply { near: None, .. }) {
@@ -3268,6 +3320,17 @@ impl Agent {
         self.task.steps.push(Step { flight, point, call, what: target.map(|t| clip(&t.what, WHAT)), private: action.private(), acts: vec![action.clone()], ..Step::plain(id, &action.describe(), &action.label(), STARTED) });
         self.announce();
         let _ = self.jobs.send(job);
+        self.note_begun(id, flight, &action);
+    }
+
+    /// For the log, once the hand is on its way: nothing here may hold it up.
+    fn note_begun(&mut self, step: usize, flight: u64, action: &Action) {
+        let Some(asked) = self.flights.get(&flight).map(|f| f.t0) else { return };
+        self.laps.begun(step, flight, asked);
+        if let Some(b) = self.held_back.take() {
+            let to = action.point().filter(|_| action.presses());
+            self.log.ev("after_held_back", json!({"step": b.step, "id": flight, "ms": b.at.elapsed().as_millis() as u64, "action": action.name(), "same_place": to.map(|p| close_by(p, b.point)), "away": to.map(|p| [p.0 - b.point.0, p.1 - b.point.1])}));
+        }
     }
 
     fn on_executed(&mut self, o: Outcome) {
@@ -3299,6 +3362,7 @@ impl Agent {
         };
         st.unmoved = o.kind == Kind::Done { changed: false } && ["click(", "double_click(", "right_click("].iter().any(|k| st.text.starts_with(k));
         let text = st.acts.first().map_or_else(|| st.text.clone(), Action::describe);
+        let point = st.point;
         let shown = if st.private { self.log.private_step(&text) } else { json!(text) };
         let since = |t: Instant| t.saturating_duration_since(self.task.last_heard).as_millis() as u64;
         // a step that waited for the full time: where did the screen keep moving?
@@ -3311,8 +3375,17 @@ impl Agent {
             json!({"id": a.flight, "action": shown, "result": match &o.kind { Kind::Stale(_) => "过期".into(), Kind::Covered(_) => "被标注遮挡".into(), k => format!("{k:?}") },
                 "started_ago": o.started.map(|t| t.elapsed().as_millis() as u64), "acted_ago": o.acted.elapsed().as_millis() as u64,
                 "after_last_word": o.started.map(since), "kept_moving": busy, "hurried": o.hurried, "rested": o.rested, "drifted": o.drifted, "times_here": times,
+                "waited_ms": o.notes.waited.map(|w| w.0.as_millis() as u64), "wait_over": o.notes.waited.map(|w| w.1.name()),
+                "changed_target": o.notes.recolored.map(|r| r.map(told_in_numbers)), "only_color": o.notes.recolored.map(|r| r[0].is_some_and(|r| r.only_color())),
                 "why": match &o.kind { Kind::Stale((_, why)) => Some(*why), _ => None }}),
         );
+        if let Some(v) = self.laps.done(o.step, o.started, o.acted) {
+            self.log.ev("first_act", v);
+        }
+        if o.kind == Kind::Stale(TARGET_CHANGED) {
+            self.held_back = point.map(|point| HeldBack { step: o.step, at: Instant::now(), point });
+            self.snaps.keep(&self.log, a.flight, "blocked", [("asked", Some(a.seen.frame.clone())), ("now", self.store.latest())]);
+        }
         self.task.sent_back |= o.kind == Kind::Stale(TARGET_CHANGED);
         let result = match &o.kind {
             Kind::Done { .. } if self.practice => "仅记录".into(),
@@ -3830,7 +3903,7 @@ impl Agent {
         if self.acting.is_none() && self.flights.values().any(|f| !f.quick && !f.got && f.basis.foreground != front) {
             self.log.ev("picture_outdated", json!({}));
             let looks = self.flights.values().find(|f| f.looks()).map(|f| f.why);
-            self.drop_flights(|_| true);
+            self.drop_for(overtaken::WINDOW, |_| true);
             if let Some(why) = looks {
                 self.look = Some((now, why));
                 return;

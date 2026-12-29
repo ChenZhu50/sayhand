@@ -1,5 +1,6 @@
 //! What becomes of a question that nobody waits for any more, and of the conversation it belongs to.
 use super::*;
+use super::overtaken::WORDS;
 
 /// As with OpenAI: one question at a time, and none without a picture.
 fn alone(name: &str) -> Rig {
@@ -31,8 +32,21 @@ async fn on_one_lane(r: &mut Rig, answers: Vec<Vec<(&'static str, Value)>>, besi
 
 /// The answer over the lane is given up, as when the user corrects themselves, and the question is asked anew.
 fn corrected(r: &mut Rig) {
-    r.a.drop_flights(|f| !f.quick);
+    r.a.drop_for(WORDS, |f| !f.quick);
     r.a.ask("speech");
+}
+
+fn lines(r: &Rig, ev: &str) -> Vec<serde_json::Value> {
+    let all: String = std::fs::read_dir(&r.dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("run-")).map(|f| std::fs::read_to_string(f.path()).unwrap()).collect();
+    all.lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|v: &serde_json::Value| v["ev"] == ev).collect()
+}
+
+fn hand(r: &mut Rig, kind: Kind, notes: crate::executor::Notes) {
+    let id = r.a.acting.as_ref().expect("a step is running").flight;
+    r.end(id);
+    let step = r.a.acting.as_ref().and_then(|a| a.running).expect("a step is running");
+    let now = Instant::now();
+    r.a.on_executed(Outcome { step, kind, hurried: false, rested: false, drifted: false, notes, started: Some(now), acted: now });
 }
 
 fn click(x: i32) -> (&'static str, Value) {
@@ -150,7 +164,8 @@ async fn a_look_at_our_own_marks_is_dropped_when_the_user_wants_something() {
     r.hear("点一下设置", 0.9, 0.9);
     let id = r.flight();
     assert!(id != look && r.a.flights.values().filter(|f| !f.quick).count() == 1 && r.asked() == Some("speech"));
-    assert!(r.written().lines().any(|l| l.contains("\"given_up\"") && l.contains("\"check\"") && l.contains(REVIEW)), "{}", r.written());
+    let up = lines(&r, "given_up");
+    assert!(up.len() == 1 && up[0]["for"] == "check" && up[0]["asked"] == REVIEW, "{up:?}");
     r.reply(id, Action::Click { x: 100, y: 100 });
     assert_eq!(r.presses().len(), 1);
 }
@@ -240,4 +255,83 @@ async fn wiping_and_the_next_step_fit_into_one_answer() {
     r.a.cfg.provider.api = crate::config::Api::DeepSeek;
     r.answers(id, vec![erase("t1"), click(340, 300)]);
     assert!(basis(&r).is_none() && r.asked() == Some("next step"));
+}
+
+#[tokio::test]
+async fn the_log_tells_the_way_from_the_words_to_the_hand() {
+    let mut r = alone("log-first");
+    r.hear("打开记事本", 0.9, 0.9);
+    corrected(&mut r);
+    let id = r.flight();
+    r.reply(id, Action::Click { x: 100, y: 100 });
+    assert!(lines(&r, "first_act").is_empty(), "the hand is still on its way");
+    let waited = Some((Duration::from_millis(420), crate::frame::Over::Still));
+    hand(&mut r, Kind::Done { changed: true }, crate::executor::Notes { waited, recolored: None });
+    let first = lines(&r, "first_act");
+    assert!(first.len() == 1 && first[0]["id"] == id && first[0]["questions"] == 2 && first[0]["given_up"] == 1, "{first:?}");
+    assert!(["spoke_ms", "words_came_ms", "first_asked_ms", "asked_ms", "decided_ms", "hand_ms", "pressing_ms", "total_ms"].iter().all(|k| first[0][k].is_i64()), "{first:?}");
+    let step = &lines(&r, "step")[0];
+    assert!(step["waited_ms"] == 420 && step["wait_over"] == "still" && step["only_color"].is_null(), "{step}");
+    // the next step is not about new words
+    let id = r.flight();
+    r.reply(id, Action::Click { x: 500, y: 100 });
+    r.done(true);
+    assert_eq!(lines(&r, "first_act").len(), 1);
+}
+
+#[tokio::test]
+async fn the_log_tells_what_became_of_a_press_that_was_held_back() {
+    let mut r = alone("log-held");
+    r.hear("点保存", 0.9, 0.9);
+    for (x, same) in [(104, true), (700, false)] {
+        let id = r.flight();
+        r.reply(id, Action::Click { x: 100, y: 100 });
+        assert_eq!(r.presses().len(), 1);
+        let lit = crate::frame::Recolored { changed: 0.8, alike: Some(0.97), contrast: (60.0, 55.0), shift: [-20.0, -20.0, -4.0] };
+        hand(&mut r, Kind::Stale(crate::executor::TARGET_CHANGED), crate::executor::Notes { waited: None, recolored: Some([Some(lit), Some(lit)]) });
+        assert!(r.presses().is_empty(), "nothing is pressed because of it");
+        let step = lines(&r, "step").pop().unwrap();
+        assert!(step["only_color"] == true && step["changed_target"][0]["alike"] == 0.97, "{step}");
+        let id = r.flight();
+        r.reply(id, Action::Click { x, y: 100 });
+        let after = lines(&r, "after_held_back").pop().unwrap();
+        assert!(after["same_place"] == same && after["id"] == id, "{after}");
+        r.done(true);
+        r.presses();
+    }
+    assert_eq!(lines(&r, "after_held_back").len(), 2);
+}
+
+#[tokio::test]
+async fn the_log_tells_when_it_was_looked_at_too_early() {
+    for (name, then, says) in [("log-early", Action::Wait { on: WaitFor::Screen }, true), ("log-right", Action::Done, false)] {
+        let mut r = alone(name);
+        r.hear("点一下设置", 0.9, 0.9);
+        let id = r.flight();
+        r.reply(id, Action::Click { x: 100, y: 100 });
+        hand(&mut r, Kind::Done { changed: true }, Default::default());
+        assert_eq!(r.asked(), Some("next step"));
+        let id = r.flight();
+        r.answers(id, vec![then]);
+        let early = lines(&r, "too_early");
+        assert!(early.len() == says as usize && early.iter().all(|e| e["asked"] == "next step" && e["after_step_ms"].is_u64()), "{early:?}");
+        let until = Instant::now() + Duration::from_secs(4);
+        while says && lines(&r, "waited").is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!says || lines(&r, "waited")[0]["over"] == "nothing moved");
+    }
+}
+
+#[tokio::test]
+async fn the_log_tells_the_same_about_typed_words() {
+    let mut r = alone("log-typed");
+    r.a.hearing = Hearing::Held(None);
+    r.a.task = Task::new(1, true);
+    r.a.on(Ev::Typed(crate::console_input::Typed::Line("打开计算器".into())));
+    let id = r.flight();
+    r.reply(id, Action::Click { x: 100, y: 100 });
+    hand(&mut r, Kind::Done { changed: true }, Default::default());
+    let first = lines(&r, "first_act");
+    assert!(first.len() == 1 && first[0]["id"] == id && first[0]["questions"] == 1 && first[0]["total_ms"].is_i64(), "{first:?}");
 }

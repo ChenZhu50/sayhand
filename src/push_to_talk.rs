@@ -436,6 +436,10 @@ impl Agent {
         if first && !t.heard.is_empty() {
             t.heard.push('\n');
         }
+        if words.contains(char::is_alphanumeric) {
+            // nobody knows here when the last word was spoken, only when it was written down
+            self.laps.words(now, now);
+        }
         t.heard += words;
         (t.last_heard, t.touched, t.finished) = (now, now, None);
         (t.engaged, t.addressed, t.think, t.open) = (true, 1.0, false, open);
@@ -526,7 +530,7 @@ impl Agent {
             }
             return self.announce();
         }
-        self.drop_flights(|_| true);
+        self.drop_for(overtaken::WORDS, |_| true);
         self.acting = None;
         (self.dirty, self.held) = (false, None);
     }

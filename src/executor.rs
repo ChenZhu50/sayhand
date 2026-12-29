@@ -3,7 +3,7 @@
 use crate::action::Action;
 use crate::input::{InputSink, Button};
 use crate::config::Speed;
-use crate::frame::{Drift, Frame, FrameStore, Rect, Settle};
+use crate::frame::{Drift, Frame, FrameStore, Over, Recolored, Rect, Settle};
 use crate::annotate::Watch;
 use crate::keys::{Combo, ENTER, TAB, modifier};
 use crate::pointer_lease::{Lease, Point};
@@ -163,6 +163,15 @@ pub enum Kind {
     Failed(Why),
 }
 
+/// What the log should know about a step.
+#[derive(Clone, Debug, Default)]
+pub struct Notes {
+    /// So long the screen was waited for in all, and how the last wait ended.
+    pub waited: Option<(Duration, Over)>,
+    /// The target had changed, so it was not pressed: how it had, in the area that is compared and in the inner half of it.
+    pub recolored: Option<[Option<Recolored>; 2]>,
+}
+
 pub struct Outcome {
     /// 0: no step, but something that was held had to be let go.
     pub step: usize,
@@ -173,6 +182,7 @@ pub struct Outcome {
     pub rested: bool,
     /// The target did not look as it had on the model's picture, and was pressed even so.
     pub drifted: bool,
+    pub notes: Notes,
     /// First input event of this step.
     pub started: Option<Instant>,
     /// Last input event of this step.
@@ -248,6 +258,7 @@ pub struct Executor {
     pub hurried: bool,
     pub rested: bool,
     pub drifted: bool,
+    pub notes: Notes,
     pub next: Arc<Next>,
     /// The step being done comes right after another one.
     pub follows: bool,
@@ -334,6 +345,7 @@ impl Executor {
                 Job::Do { gen_, step, action, basis, follows } => {
                     let mut started = None;
                     (self.hurried, self.rested, self.drifted, self.follows) = (false, false, false, follows);
+                    self.notes = Notes::default();
                     if self.grip.gen_ != gen_ {
                         self.drop_everything(BROKEN_OFF, &on);
                     }
@@ -351,7 +363,7 @@ impl Executor {
                         Kind::Failed(TAKEN_BACK) => self.let_go(),
                         _ => {}
                     }
-                    on(Outcome { step, kind, hurried: self.hurried, rested: self.rested, drifted: self.drifted, started, acted });
+                    on(Outcome { step, kind, hurried: self.hurried, rested: self.rested, drifted: self.drifted, notes: std::mem::take(&mut self.notes), started, acted });
                 }
             }
         }
@@ -382,7 +394,7 @@ impl Executor {
     fn drop_everything(&mut self, why: Why, on: &impl Fn(Outcome)) {
         if self.grip.holds() {
             self.let_go();
-            on(Outcome { step: 0, kind: Kind::Failed(why), hurried: false, rested: false, drifted: false, started: None, acted: Instant::now() });
+            on(Outcome { step: 0, kind: Kind::Failed(why), hurried: false, rested: false, drifted: false, notes: Notes::default(), started: None, acted: Instant::now() });
         }
     }
 
@@ -439,19 +451,28 @@ impl Executor {
 
     /// Nothing more is to be done before the next picture: until the screen has reacted to what was done at `from` and come to rest.
     fn rest(&mut self, gen_: u64, from: Instant, s: Settle) -> Result<(), Kind> {
+        let t0 = Instant::now();
         loop {
             self.live(gen_)?;
             self.tend()?;
             // in short pieces, for the user may change their mind, and what is held down has to be looked after
             let (piece, cut) = (Instant::now() + BEAT, Cell::new(false));
-            self.store.settle(from, s, || {
+            let over = self.store.wait(from, s, || {
                 cut.set(Instant::now() >= piece);
                 cut.get()
             });
             if !cut.get() {
+                self.waited(t0, over);
                 return Ok(());
             }
         }
+    }
+
+    /// For the log.
+    fn waited(&mut self, since: Instant, over: Over) -> bool {
+        let before = self.notes.waited.map_or(Duration::ZERO, |w| w.0);
+        self.notes.waited = Some((before + since.elapsed(), over));
+        over.moved()
     }
 
     /// Press a button where the real pointer is now, and keep it down.
@@ -595,7 +616,11 @@ impl Executor {
         if let (Some((x, y)), Some(now)) = (region, self.store.latest()) {
             match self.store.drift(&b.frame, &now, Rect::around(x, y, REGION.0, REGION.1)) {
                 Drift::Same => {}
-                Drift::Changed if !b.insist => return Err(Kind::Stale(TARGET_CHANGED)),
+                Drift::Changed if !b.insist => {
+                    let near = |part: i32| self.store.recolored(&b.frame, &now, Rect::around(x, y, REGION.0 / part, REGION.1 / part));
+                    self.notes.recolored = Some([near(1), near(2)]);
+                    return Err(Kind::Stale(TARGET_CHANGED));
+                }
                 _ => self.drifted = true,
             }
         }
@@ -774,7 +799,8 @@ impl Executor {
         }
         let gone = || self.generation.load(Ordering::Relaxed) != gen_;
         let next = || if whole { self.next.get() } else { 0 };
-        let mut moved = self.store.settle(self.last_press, self.settle, || gone() || next() != 0);
+        let t0 = Instant::now();
+        let mut over = self.store.wait(self.last_press, self.settle, || gone() || next() != 0);
         let mut opens = false;
         if next() != 0 && !gone() {
             self.hurried = true;
@@ -782,9 +808,10 @@ impl Executor {
             if (next() == Next::KEYS || a.point().is_none()) && !self.draws_on(a) {
                 let s = self.before_keys(a);
                 opens = matches!(a, Action::Hotkey { keys } if has_win(keys));
-                moved = self.store.settle(self.last_press, s, gone);
+                over = self.store.wait(self.last_press, s, gone);
             }
         }
+        let moved = self.waited(t0, over);
         let (Some(b), Some(now)) = (before, self.store.latest()) else { return Ok(false) };
         if moved && self.store.differs(&b, &now, self.last_press) {
             return Ok(true);
@@ -1097,6 +1124,7 @@ mod tests {
             hurried: false,
             rested: false,
             drifted: false,
+            notes: Notes::default(),
             next: next.clone(),
             follows: false,
             grip: Grip::default(),
@@ -1435,9 +1463,12 @@ mod tests {
         r.store.push(flat(800, 600, 20));
         let o = r.outcome(Action::Click { x: 400, y: 300 });
         assert_eq!((o.kind, o.drifted), (Kind::Stale(TARGET_CHANGED), false));
+        let how = o.notes.recolored.unwrap().map(Option::unwrap);
+        assert!(how.iter().all(|h| h.changed == 1.0 && !h.only_color()) && o.notes.waited.is_none(), "one color became another, which says nothing: {how:?}");
         r.basis.insist = true;
         let o = r.outcome(Action::Click { x: 400, y: 300 });
         assert_eq!((o.kind, o.drifted), (Kind::Done { changed: false }, true));
+        assert!(o.notes.recolored.is_none() && o.notes.waited.is_some_and(|w| w.1 == Over::Nothing), "{:?}", o.notes);
         assert!(r.events().contains(&"Left down".to_string()));
         // another window is another matter
         r.s.fg.store(9, Ordering::Relaxed);

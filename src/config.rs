@@ -298,7 +298,7 @@ impl Budget {
 }
 section!(Screen { stop_button: bool = true, fps: u32 = 30, jpeg_quality: u8 = 85, quiet_ms: u64 = 150, first_change_ms: u64 = 350, max_settle_ms: u64 = 1500 });
 section!(Session { ask_first: bool = true, away_s: u64 = 1800, task_clear_s: u64 = 45, go_on_s: f64 = 3.0, wait_screen_s: u64 = 600 });
-section!(Log { dir: String = "logs".into(), text: bool = false, thoughts: bool = false, keep_days: u64 = 14, max_total_mb: u64 = 200 });
+section!(Log { dir: String = "logs".into(), text: bool = false, thoughts: bool = false, keep_days: u64 = 14, max_total_mb: u64 = 200, pictures: bool = false, pictures_mb: u64 = 200 });
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -323,6 +323,9 @@ pub struct Config {
     pub screen: Screen,
     pub session: Session,
     pub log: Log,
+    /// What is in the user's file and not as the program is delivered, for the log.
+    #[serde(skip)]
+    own: serde_json::Map<String, serde_json::Value>,
     /// The .env file that may hold keys.
     #[serde(skip)]
     pub env_file: std::path::PathBuf,
@@ -334,6 +337,11 @@ impl Config {
         self.log.dir = dir.join(&self.log.dir).to_string_lossy().into_owned();
         self.env_file = dir.join(".env");
         self
+    }
+
+    /// What a run goes by, for the log.
+    pub fn for_the_log(&self) -> serde_json::Value {
+        serde_json::json!({"plan": self.provider.auth == AuthMode::Chatgpt, "line": self.model.session, "at_a_time": self.model.max_parallel, "pictures": self.log.pictures, "own": self.own})
     }
 
     /// The language the user reads.
@@ -358,7 +366,7 @@ impl Config {
     /// `provider`, `auth`: what the command line says, whatever is in the file.
     pub fn load(path: &Path, provider: Option<&str>, auth: Option<AuthMode>) -> Result<Self> {
         let text = read_text(path)?;
-        let c = Self::parse(&text, provider).and_then(|c| c.settle(auth));
+        let c = Self::parse(&text, provider).and_then(|c| c.settle(auth)).map(|c| Self { own: own_lines(&text), ..c });
         c.or_else(|e| bail!("{}\n{}", path.display(), e.trim_end()))
     }
 
@@ -621,6 +629,24 @@ fn entries(text: &str) -> Vec<Entry> {
         }
     }
     all
+}
+
+/// The lines in which this file differs from the delivered one, to be written into the log, which people send to others. Addresses, names of
+/// keys and devices, folders and the words the user wants to be written right are nobody else's business: of a text only that there is one is
+/// told, unless it stands in a line that everybody has.
+fn own_lines(text: &str) -> serde_json::Map<String, serde_json::Value> {
+    const THEIRS: [&str; 5] = ["url", "key_env", "microphone", "keywords", "dir"];
+    let delivered = entries(include_str!("../defaults/settings.toml"));
+    let mut out = serde_json::Map::new();
+    for e in entries(text).into_iter().filter(|e| e.on) {
+        let usual = delivered.iter().find(|d| d.path == e.path);
+        if usual.is_some_and(|d| d.on && d.value == e.value) {
+            continue;
+        }
+        let harmless = matches!(e.value, Value::Boolean(_) | Value::Integer(_) | Value::Float(_)) || usual.is_some() && !e.path.last().is_some_and(|k| THEIRS.contains(&k.as_str()));
+        out.insert(e.path.join("."), if harmless { serde_json::to_value(&e.value).unwrap_or_default() } else { "changed".into() });
+    }
+    out
 }
 
 /// The user's settings after an update. `old`, `new`: the file as it was delivered then and now. A line the user never changed is not a choice of
@@ -919,5 +945,21 @@ mod tests {
         assert_eq!(Config::load(&path, None, Some(AuthMode::Chatgpt)).unwrap().provider.auth, AuthMode::Chatgpt);
         assert!(Config::load(&path, Some("deepseek"), Some(AuthMode::Chatgpt)).is_err());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_log_tells_the_settings_but_nothing_that_is_theirs_alone() {
+        let path = std::env::temp_dir().join(format!("sayhand-settings-log-{}.toml", std::process::id()));
+        let text = "[model]\nmax_parallel = 2\nsession = true\n[provider.openai]\nauth = \"chatgpt\"\nkey_env = \"MY_SECRET_NAME\"\n[audio]\nmicrophone = \"Zhang's phone\"\n[live]\nurl = \"https://relay.example/v1\"\n[log]\ndir = \"C:/Users/zhang/logs\"\n";
+        std::fs::write(&path, text).unwrap();
+        let v = Config::load(&path, None, None).unwrap().for_the_log();
+        std::fs::remove_file(&path).unwrap();
+        assert!(v["plan"] == true && v["at_a_time"] == 2 && v["pictures"] == false && v["own"]["model.max_parallel"] == 2, "{v}");
+        assert!(v["own"]["audio.microphone"] == "changed" && v["own"]["provider.openai.key_env"] == "changed" && v["own"]["log.dir"] == "changed", "{v}");
+        let all = v.to_string().to_lowercase();
+        assert!(!["zhang", "secret", "relay", "http"].iter().any(|w| all.contains(w)), "{v}");
+        // in a line nobody else has, a text may be anything
+        let own = own_lines("[provider.openai]\nnote = \"Zhang\"\n");
+        assert_eq!(own["provider.openai.note"], "changed");
     }
 }

@@ -119,3 +119,5 @@ text = false                       # record speech and typed text in the log
 thoughts = false                   # record what DeepSeek thinks as well; it repeats what was said and what is on the screen
 keep_days = 14                     # delete run logs older than this; 0: keep
 max_total_mb = 200                 # delete the oldest run logs beyond this total size; 0: no limit
+pictures = false                   # keep reduced screenshots in logs\pictures when an answer was given up, a click was held back or it looked too early
+pictures_mb = 200                  # delete the oldest of them beyond this total size; 0: no limit

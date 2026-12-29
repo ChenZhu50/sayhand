@@ -4,6 +4,10 @@ use super::*;
 
 /// Why an answer is given up: it was only a look at our own marks.
 const CHECK: &str = "check";
+/// Another window has come to the front since.
+pub(super) const WINDOW: &str = "window";
+/// The user has said something else.
+pub(super) const WORDS: &str = "words";
 
 /// An answer nobody waits for any more, and that is still being given.
 pub(super) struct Tail {
@@ -23,9 +27,13 @@ impl Agent {
         self.one_lane() && (!self.tails.is_empty() || self.flights.values().any(|f| !f.quick && f.abort.is_none()))
     }
 
-    /// Nobody waits for this answer any more, but the conversation may go on from it.
-    pub(super) fn see_out(&mut self, id: u64, f: &Flight) {
-        if f.abort.is_none() && !f.quick && (f.won || self.one_lane()) {
+    /// Nobody waits for this answer any more, but the conversation may go on from it. `why`: for the log.
+    pub(super) fn see_out(&mut self, id: u64, f: &Flight, why: &'static str) {
+        if f.abort.is_some() || f.quick {
+            return;
+        }
+        self.gone.insert(id, why);
+        if f.won || self.one_lane() {
             self.tails.insert(id, Tail { known: f.known.clone(), won: f.won });
         }
     }
@@ -60,8 +68,12 @@ impl Agent {
     /// Something of such an answer.
     pub(super) fn too_late(&mut self, id: u64, e: ModelEv) {
         match e {
-            // the conversation can go on from it
-            ModelEv::End { calls, tokens, place, .. } => {
+            ModelEv::End { ms, usage, usd, tier, calls, tokens, place } => {
+                if let Some(why) = self.gone.remove(&id) {
+                    let names: Vec<_> = calls.iter().map(|c| c.1.as_str()).collect();
+                    self.log.ev("given_up_over", json!({"id": id, "for": why, "ms": ms, "usage": usage, "usd": usd, "tier": tier, "calls": names}));
+                }
+                // the conversation can go on from it
                 if let Some(t) = self.tails.remove(&id) {
                     self.adopt(id, t.known, place, calls, tokens);
                     if let Some(h) = self.head.as_mut().filter(|h| h.flight == id) {
@@ -69,7 +81,10 @@ impl Agent {
                     }
                 }
             }
-            ModelEv::Failed(_) => {
+            ModelEv::Failed(error) => {
+                if let Some(why) = self.gone.remove(&id) {
+                    self.log.ev("given_up_over", json!({"id": id, "for": why, "error": error}));
+                }
                 // with it goes the picture it was about, which is large
                 if self.tails.remove(&id).is_some() && self.one_lane() {
                     // the answer before it is gone as well

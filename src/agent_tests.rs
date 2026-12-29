@@ -79,7 +79,7 @@ impl Rig {
     /// The step is done, whatever else the answer may still bring.
     fn hands_done(&mut self, changed: bool) {
         let step = self.a.acting.as_ref().and_then(|a| a.running).expect("a step is running");
-        self.a.on_executed(Outcome { step, kind: Kind::Done { changed }, hurried: false, rested: false, drifted: false, started: None, acted: Instant::now() });
+        self.a.on_executed(Outcome { step, kind: Kind::Done { changed }, hurried: false, rested: false, drifted: false, notes: Default::default(), started: None, acted: Instant::now() });
     }
     /// The answer has arrived completely.
     fn end(&mut self, id: u64) {
@@ -372,7 +372,7 @@ async fn takeover_pauses_until_new_speech() {
     r.a.on_guard(GuardEv::Takeover(Touch::Button));
     assert!(r.a.paused.is_some() && r.a.flights.is_empty());
     let step = r.a.acting.as_ref().unwrap().running.unwrap();
-    r.a.on_executed(Outcome { step, kind: Kind::Aborted { typed: 0 }, hurried: false, rested: false, drifted: false, started: None, acted: Instant::now() });
+    r.a.on_executed(Outcome { step, kind: Kind::Aborted { typed: 0 }, hurried: false, rested: false, drifted: false, notes: Default::default(), started: None, acted: Instant::now() });
     r.hear("按钮", 0.9, 0.9);
     r.a.on_tick();
     assert!(r.a.flights.is_empty(), "the tail of the same sentence does not resume");
@@ -747,7 +747,7 @@ async fn after_drawing_nothing_is_pressed_without_a_new_look() {
     r.reply(id, Action::Click { x: 450, y: 320 });
     assert_eq!(r.presses(), ["click(450, 320)"]);
     let step = r.a.acting.as_ref().and_then(|a| a.running).unwrap();
-    r.a.on_executed(Outcome { step, kind: Kind::Covered("t1".into()), hurried: false, rested: false, drifted: false, started: None, acted: Instant::now() });
+    r.a.on_executed(Outcome { step, kind: Kind::Covered("t1".into()), hurried: false, rested: false, drifted: false, notes: Default::default(), started: None, acted: Instant::now() });
     assert!(r.log().contains("your own mark \"t1\" lies over the target"), "{}", r.log());
     assert_eq!(r.asked(), Some("stale"));
 }
@@ -1348,7 +1348,7 @@ async fn what_is_held_stays_down_from_one_answer_to_the_next() {
     let f = r.a.store.latest().unwrap();
     assert!(r.a.state(&f, (1920, 1080)).contains("You still hold down ctrl."));
     // the program had to let go: a fact for the model and the user
-    r.a.on_executed(Outcome { step: 0, kind: Kind::Failed(("everything held was let go: no further step came for 20 s", "已经松开")), hurried: false, rested: false, drifted: false, started: None, acted: Instant::now() });
+    r.a.on_executed(Outcome { step: 0, kind: Kind::Failed(("everything held was let go: no further step came for 20 s", "已经松开")), hurried: false, rested: false, drifted: false, notes: Default::default(), started: None, acted: Instant::now() });
     assert!(r.a.task.holding().is_empty() && !r.a.state(&f, (1920, 1080)).contains("You still"));
     assert!(r.log().contains("release -> done by the program: everything held was let go"), "{}", r.log());
     // new words that lead somewhere else do change it
@@ -1717,7 +1717,7 @@ impl Rig {
     /// What became of the step the executor were at.
     fn executor(&mut self, kind: Kind, hurried: bool) {
         let step = self.a.acting.as_ref().and_then(|a| a.running).expect("a step is running");
-        self.a.on_executed(Outcome { step, kind, hurried, rested: false, drifted: false, started: None, acted: Instant::now() });
+        self.a.on_executed(Outcome { step, kind, hurried, rested: false, drifted: false, notes: Default::default(), started: None, acted: Instant::now() });
     }
     fn questions(&self) -> usize {
         self.a.flights.values().filter(|f| !f.quick && !f.used).count()
@@ -1917,7 +1917,7 @@ async fn an_answer_is_sent_back_only_once_in_a_row_because_its_target_changed() 
     let id = r.flight();
     r.answers(id, vec![click(500, 100)]);
     let step = r.a.acting.as_ref().unwrap().running.unwrap();
-    r.a.on_executed(Outcome { step, kind: Kind::Done { changed: true }, hurried: false, rested: false, drifted: true, started: None, acted: Instant::now() });
+    r.a.on_executed(Outcome { step, kind: Kind::Done { changed: true }, hurried: false, rested: false, drifted: true, notes: Default::default(), started: None, acted: Instant::now() });
     assert!(r.log().contains("done; the target area had changed since your screenshot"), "{}", r.log());
     // any other reason is no reason to insist
     let id = r.flight();
@@ -1941,7 +1941,7 @@ async fn the_hands_learn_that_a_pause_is_the_last_step() {
     r.end(id);
     assert!(r.a.next.last(), "the pause is under way, and that was all");
     let step = r.a.acting.as_ref().unwrap().running.unwrap();
-    r.a.on_executed(Outcome { step, kind: Kind::Done { changed: true }, hurried: false, rested: true, drifted: false, started: None, acted: Instant::now() });
+    r.a.on_executed(Outcome { step, kind: Kind::Done { changed: true }, hurried: false, rested: true, drifted: false, notes: Default::default(), started: None, acted: Instant::now() });
     assert!(r.log().contains("pause(1400) -> done; as the last step it did not go by its time"), "{}", r.log());
     // between two steps it is a pause like any other
     let id = r.flight();
@@ -2217,6 +2217,7 @@ async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<
         hurried: false,
         rested: false,
         drifted: false,
+        notes: Default::default(),
         next: r.a.next.clone(),
         follows: false,
         grip: Default::default(),

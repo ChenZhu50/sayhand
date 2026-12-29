@@ -163,6 +163,8 @@ These go by the estimated cost, not by the bill.
 - `thoughts` (false): write what DeepSeek thinks into the log. That includes what is on the screen.
 - `keep_days` (14): how many days logs are kept. 0: for ever.
 - `max_total_mb` (200): delete the oldest logs beyond so many MB. 0: no limit.
+- `pictures` (false): when an answer was given up, a click was held back or it looked too early, keep reduced screenshots in `pictures` in the log folder, to find out why later. They stay on this PC.
+- `pictures_mb` (200): delete the oldest of these beyond so many MB. 0: no limit.
 
 ## Prompts
 
