@@ -3765,12 +3765,25 @@ impl Agent {
 
     // ---- time ----
 
+    fn on_capture(&mut self, n: capture::News) {
+        match n {
+            capture::News::Slow => self.log.ev("capture", json!({"way": "gdi"})),
+            capture::News::Nothing(why) => {
+                self.log.ev("capture", json!({"way": null, "why": why}));
+                ui::note(ui::t("截不到屏幕，暂时没法操作", "The screen can’t be captured, so nothing can be done"));
+            }
+        }
+    }
+
     fn on_tick(&mut self) {
         let now = Instant::now();
         self.show(now);
         if let Some(why) = self.vision.auth.plan().and_then(|p| p.slowed()) {
             self.log.ev("fast_refused", json!({"why": why}));
             say!("ChatGPT 订阅拒绝了“快速”，这次运行改用普通速度：{why}");
+        }
+        for n in self.session.as_ref().and_then(|s| s._screen.as_ref()).map(|c| c.news()).unwrap_or_default() {
+            self.on_capture(n);
         }
         self.work_in();
         if let Some(d) = self.store.latest().map(|f| f.display).filter(|&d| d != self.display) {
