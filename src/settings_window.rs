@@ -546,8 +546,9 @@ impl Window {
     fn appear(&self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), LATE);
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            // the page first, so that there is something to see as soon as the window is there
             let _ = self.controller.SetIsVisible(true);
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
         }
     }
 
@@ -605,9 +606,9 @@ fn why_not(why: &str) -> String {
         return t(k.1, k.2).into();
     }
     // a code tells those who help more than nothing
-    let after = |what: &str| why.split_once(what).map(|(_, s)| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').take(30).collect::<String>()).filter(|s| !s.is_empty());
+    let after = |what: &str| why.split_once(what).map(|(_, s)| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').take(26).collect::<String>()).filter(|s| !s.is_empty());
     match (after("HTTP "), after("登录失败：")) {
-        (Some(code), _) | (_, Some(code)) => format!("{}{code}{}", t("OpenAI 没有接受登录（", "OpenAI did not accept the sign-in ("), t("）", ")")),
+        (Some(code), _) | (_, Some(code)) => format!("{}{code}{}", t("OpenAI 没有接受登录（", "OpenAI refused the sign-in ("), t("）", ")")),
         _ => t("登录失败，请再试一次", "Sign-in failed, please try again").into(),
     }
 }

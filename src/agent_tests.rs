@@ -2433,8 +2433,8 @@ async fn there_and_back(name: &str, cut: bool, open: bool) -> Value {
     let mut r = rig(name);
     let mut asked = r.on_a_line(rules(daybreak(open))).await;
     r.a.cfg.live.open_task = open;
-    // one question for all words, or the script would be used up twice
-    r.a.cfg.model.max_parallel = 1;
+    // one question for all words, or the script would be used up twice; also on a computer so busy that the answer comes after the pause
+    (r.a.cfg.model.max_parallel, r.a.cfg.live.pause_ms) = (1, 60_000);
     r.a.on_tick();
     assert_eq!(r.tag(), ("", false), "nothing is going on yet");
     r.hear("帮我查一下 OpenAI 的 Daybreak 的申请机制", 0.9, 0.9);

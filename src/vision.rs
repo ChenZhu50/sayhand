@@ -605,6 +605,7 @@ impl Vision {
     async fn in_pieces(&self, body: Value, mut see: impl FnMut(&Value)) -> Result<Value> {
         let mut pieces = Pieces::Http { buf: vec![], stream: Box::pin(self.send(body).await?.bytes_stream()) };
         while let Some(mut e) = pieces.next().await? {
+            see(&e);
             match e["type"].as_str().unwrap_or("") {
                 "response.completed" => return Ok(e["response"].take()),
                 "error" | "response.failed" | "response.incomplete" => {
