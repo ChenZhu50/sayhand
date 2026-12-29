@@ -1048,8 +1048,8 @@ impl Agent {
         let tracker = Tracker::start(store.clone(), ink.watch.clone(), move |n| news.send(Ev::Track(n)).is_ok());
         Self {
             practice,
+            display: view.want(),
             view,
-            display: 0,
             switching: None,
             cfg,
             log,

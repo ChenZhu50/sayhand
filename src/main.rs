@@ -468,6 +468,11 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     // the console this runs in is in front right now; it is never a reason to look at its display
     let view = Arc::new(match &sim {
         Some(s) => displays::View::new(s.displays(), 0),
+        None if face.is_some() => {
+            let all = displays::list();
+            let now = displays::front(&all);
+            displays::View::at_the_mouse(all, now)
+        }
         None => displays::View::new(displays::list(), input::real_foreground()),
     });
     if let Some(s) = &sim {

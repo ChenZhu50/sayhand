@@ -20,6 +20,8 @@ struct Duplicator {
     turn: DXGI_MODE_ROTATION,
     /// Nothing delivered yet: the first picture is taken even if Windows reports no new content.
     fresh: bool,
+    /// The first picture, if there was nothing on it.
+    empty: Option<Frame>,
     ctx: ID3D11DeviceContext,
     dev: ID3D11Device,
     dup: IDXGIOutputDuplication,
@@ -97,6 +99,17 @@ fn upright(px: Vec<u8>, w: u32, h: u32, turn: DXGI_MODE_ROTATION) -> (Vec<u8>, u
     (out, w, h)
 }
 
+/// Black all over. A display that has just been opened may deliver that although there is something on it.
+fn blank(bgra: &[u8]) -> bool {
+    bgra.as_chunks::<4>().0.iter().all(|p| p[..3] == [0; 3])
+}
+
+/// Whether the first picture is taken the other way now. That one counts whatever is on it, so a screen that is really black is not waited for.
+fn other_way(fresh: bool, empty: bool, open_for: Duration) -> bool {
+    // a display that shows nothing new may never deliver a first picture
+    fresh && (empty || open_for > Duration::from_millis(150))
+}
+
 impl Duplicator {
     fn new(at: Display, index: usize) -> Result<Self> {
         let (adapter, output) = output(&at)?;
@@ -115,7 +128,7 @@ impl Duplicator {
             )?;
             let dev: ID3D11Device = dev.context("D3D11 设备创建失败")?;
             let dup = output.DuplicateOutput(&dev).context("桌面复制不可用")?;
-            Ok(Self { at, index, turn: dup.GetDesc().Rotation, fresh: true, ctx: ctx.context("D3D11 上下文创建失败")?, dev, dup, staging: None })
+            Ok(Self { at, index, turn: dup.GetDesc().Rotation, fresh: true, empty: None, ctx: ctx.context("D3D11 上下文创建失败")?, dev, dup, staging: None })
         }
     }
 
@@ -129,9 +142,16 @@ impl Duplicator {
             }
             // LastPresentTime == 0: only the pointer moved
             let frame = if info.LastPresentTime != 0 || self.fresh { res.map(|r| self.read(&r.cast()?)).transpose() } else { Ok(None) };
-            self.fresh &= !matches!(frame, Ok(Some(_)));
             self.dup.ReleaseFrame()?;
-            frame
+            match frame? {
+                Some(f) if self.fresh && blank(&f.bgra) => self.empty = Some(f),
+                Some(f) => {
+                    self.fresh = false;
+                    return Ok(Some(f));
+                }
+                None => {}
+            }
+            Ok(None)
         }
     }
 
@@ -253,8 +273,7 @@ pub fn start(store: Arc<FrameStore>, fps: u32, view: Arc<View>) -> Capture {
         };
         'open: while !s.load(Ordering::Relaxed) {
             renew();
-            let (fg, on) = crate::displays::front(&view.displays());
-            view.follow(fg, on);
+            view.look();
             let want = view.want();
             let mut d = match Source::new(view.displays()[want], want) {
                 Ok(d) => d,
@@ -285,8 +304,7 @@ pub fn start(store: Arc<FrameStore>, fps: u32, view: Arc<View>) -> Capture {
                         continue 'open;
                     }
                 }
-                let (fg, on) = crate::displays::front(&view.displays());
-                if view.follow(fg, on).is_some() || view.want() != want {
+                if view.look().is_some() || view.want() != want {
                     continue 'open;
                 }
                 let t = Instant::now();
@@ -307,9 +325,8 @@ pub fn start(store: Arc<FrameStore>, fps: u32, view: Arc<View>) -> Capture {
                         store.push(f);
                         std::thread::sleep(gap.saturating_sub(t.elapsed()));
                     }
-                    Ok(None) if d.fresh && opened.elapsed() > Duration::from_millis(150) => {
-                        // a display that shows nothing new may never deliver a first picture
-                        if let Some(f) = gdi(&d.at, want) {
+                    Ok(None) if other_way(d.fresh, d.empty.is_some(), opened.elapsed()) => {
+                        if let Some(f) = gdi(&d.at, want).or_else(|| d.empty.take()) {
                             store.push(f);
                         }
                         d.fresh = false;
@@ -338,6 +355,46 @@ mod tests {
             assert!(!unsupported(&error(code)));
         }
         assert!(!unsupported(&anyhow::anyhow!("未找到显示器")));
+    }
+
+    #[test]
+    fn an_empty_first_picture_is_replaced_and_a_black_screen_is_not_waited_for() {
+        let mut px = vec![0u8; 64 * 4];
+        assert!(blank(&px));
+        px.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        assert!(blank(&px), "whatever the fourth byte says");
+        px[4 * 63] = 1;
+        assert!(!blank(&px), "a single dot is something");
+
+        let ms = Duration::from_millis;
+        assert!(other_way(true, true, ms(0)), "at once");
+        assert!(!other_way(true, false, ms(100)) && other_way(true, false, ms(151)), "nothing at all has come: not for ever");
+        assert!(!other_way(false, true, ms(9000)), "only the first one; a film may turn black later");
+    }
+
+    /// How often the first picture is empty, and whether what is taken instead has something on it. Nothing is kept.
+    #[test]
+    #[ignore = "takes pictures of the real screen"]
+    fn first_pictures_of_the_real_displays() {
+        for (i, at) in crate::displays::list().iter().enumerate() {
+            let (mut empty, mut black, mut ms) = (0, 0, vec![]);
+            for _ in 0..10 {
+                let (t, mut d) = (Instant::now(), Duplicator::new(*at, i).unwrap());
+                let opened = Instant::now();
+                let f = loop {
+                    match d.next(Duration::from_millis(50)).unwrap() {
+                        Some(f) => break f,
+                        None if other_way(d.fresh, d.empty.is_some(), opened.elapsed()) => break gdi(at, i).unwrap(),
+                        None => {}
+                    }
+                };
+                empty += d.empty.is_some() as u32;
+                black += blank(&f.bgra) as u32;
+                ms.push(t.elapsed().as_millis());
+            }
+            println!("{}x{} at {},{}: {empty} of 10 empty at first, {black} black in the end, ms {ms:?}", at.w, at.h, at.x, at.y);
+            assert_eq!(black, 0);
+        }
     }
 
     /// Only the time it takes is shown, nothing is kept.
