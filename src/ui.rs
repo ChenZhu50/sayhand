@@ -80,8 +80,6 @@ pub struct Face {
 
 pub enum Front {
     Face(Face),
-    /// Something the user wanted is done.
-    Done,
     /// A few words for the user. They go away by themselves.
     Note(String),
     /// Something is wrong that the user can do something about; None: not any more.

@@ -418,7 +418,7 @@ mod tests {
             // what was put off is over, or everybody in the room would still be heard
             assert!(p.main(ALL).contains("没有别的要做就 wait for=user") && !p.main(on).contains("没有别的要做就 wait for=user") && p.main(on).contains("没有别的要做就 done"));
             assert_eq!(p.main(Case { whole: true, ..on }), p.main(Case { whole: true, ..ALL }));
-            assert!(p.note("still_open", &[("seconds", 70)]).contains(" 70 秒") && !p.note("mouse_taken", &[]).is_empty() && p.note("hands_off", &[("seconds", 3)]).contains(" 3 秒"));
+            assert!(p.note("still_open", &[("seconds", 70)]).contains(" 70 秒") && p.note("just_done", &[("seconds", 9)]).contains(" 9 秒") && !p.note("mouse_taken", &[]).is_empty() && p.note("hands_off", &[("seconds", 3)]).contains(" 3 秒"));
         }
     }
 

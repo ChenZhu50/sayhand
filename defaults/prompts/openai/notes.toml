@@ -28,6 +28,9 @@ watched = "没有人说新的话。一直看着屏幕的那位觉得，屏幕上
 # a task is going on ([live] open_task), and for a while nothing that was said led to anything
 still_open = "手上这件事还没有 done，所以屋里说的话都会给你。最近大约 {seconds} 秒的话，你都没有为它做什么。约好要一直陪着的，用户没说结束就还在进行，wait for=user，lasting 没标 true 的用 task 补上；别的事已经办完了，或者大家早就在说别的了，就 done。"
 
+# something is said within a minute after everything was done ([live] open_task)
+just_done = "手上这件事 {seconds} 秒前就办完了，用户多半一直在看结果。现在说的话，多半是看完了要接着往下做：从眼前的画面接着来，不用从头开始。要的是另一件要花一阵子的事，就用 task 起个新名字。也可能他是在跟别人说话或者自言自语，不是对你说的就 wait for=user。"
+
 # the user had taken the mouse or typed, and has kept still since ([session] go_on_s)
 hands_off = "用户刚才自己动了鼠标或键盘，现在停手 {seconds} 秒了，没有说不要做。看新截图再定：只是碰了一下，就从现在的画面接着做；他已经替你做了的，不用再做；他改了主意，或者正在忙别的、你一动手就会打扰他，就 wait for=user。"
 

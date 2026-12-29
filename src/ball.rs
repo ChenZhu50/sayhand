@@ -62,9 +62,8 @@ const SUB: Rgb = Rgb(100, 103, 113);
 const SHADE: Rgb = Rgb(24, 28, 38);
 const SLATE: Rgb = Rgb(74, 79, 91);
 
-/// How long a few words stay, the mark that something is done, and how to begin.
+/// How long a few words stay, and how to begin.
 const NOTE_STAYS: Duration = Duration::from_secs(5);
-const DONE_STAYS: Duration = Duration::from_millis(1100);
 const TROUBLE_STAYS: Duration = Duration::from_secs(12);
 const HINT_STAYS: Duration = Duration::from_millis(3600);
 /// The button shows that it was pressed, then it says that it is over.
@@ -110,7 +109,6 @@ pub enum Wish {
 enum Right {
     Nothing,
     Stop,
-    Check,
     Answer,
     Mend(String),
 }
@@ -156,12 +154,9 @@ struct State {
     face: Face,
     engine: Engine,
     note: Option<(String, Instant)>,
-    done: Option<Instant>,
     hint: Option<(String, Instant)>,
     trouble: Option<(Trouble, Instant)>,
     typing: Option<Room>,
-    /// What the last task was called.
-    last: String,
     /// When the user stopped it, and what was to be seen then.
     stopped: Option<(Instant, Look)>,
     /// The user does not want to see it as long as nothing goes on.
@@ -205,9 +200,6 @@ impl State {
             let look = Look::words(short(&b.text), if b.stop || f.mic { Right::Stop } else { Right::Nothing }, pose);
             return Look { note: if f.paused && f.named { t("刚才被你打断了，先别动键盘鼠标。", "You interrupted this. Leave the mouse and keyboard for a moment.").into() } else { String::new() }, ..look };
         }
-        if self.done.is_some_and(|d| now.saturating_duration_since(d) < DONE_STAYS) {
-            return Look::words(if self.last.is_empty() { t("已完成", "Done") } else { &self.last }, Right::Check, Pose::Rest);
-        }
         if let Some((text, _)) = self.hint.as_ref().filter(|h| now.saturating_duration_since(h.1) < HINT_STAYS) {
             return Look::words(text, Right::Nothing, Pose::Rest);
         }
@@ -224,17 +216,12 @@ impl State {
     fn next(&self, now: Instant) -> Option<Duration> {
         let left = |since: Option<Instant>, stays: Duration| since.and_then(|s| (s + stays).checked_duration_since(now));
         let stopped = self.stopped.as_ref().map(|s| s.0);
-        [left(stopped, PRESSED_FOR), left(stopped, STOPPED_STAYS), left(self.note.as_ref().map(|n| n.1), NOTE_STAYS), left(self.done, DONE_STAYS), left(self.trouble.map(|x| x.1), TROUBLE_STAYS), left(self.hint.as_ref().map(|h| h.1), HINT_STAYS)].into_iter().flatten().min()
+        [left(stopped, PRESSED_FOR), left(stopped, STOPPED_STAYS), left(self.note.as_ref().map(|n| n.1), NOTE_STAYS), left(self.trouble.map(|x| x.1), TROUBLE_STAYS), left(self.hint.as_ref().map(|h| h.1), HINT_STAYS)].into_iter().flatten().min()
     }
 
     fn told(&mut self, f: Front) {
         match f {
             Front::Face(face) => {
-                if let Some(b) = face.bar.as_ref().filter(|b| b.stop && face.named) {
-                    self.last = b.text.clone();
-                } else if face.bar.as_ref().is_some_and(|b| b.stop) && self.face.bar.is_none() {
-                    self.last.clear();
-                }
                 let (old, now) = (&self.face, Instant::now());
                 if face.mic && !old.mic || face.bar.is_some() && old.bar.is_none() || face.question.is_some() {
                     // it goes on already
@@ -250,7 +237,6 @@ impl State {
                 self.face = face;
             }
             Front::Trouble(x) => self.trouble = x.map(|x| (x, Instant::now())),
-            Front::Done => self.done = Some(Instant::now()),
             Front::Note(text) => self.note = Some((text, Instant::now())),
         }
     }
@@ -340,7 +326,7 @@ fn layout(l: &Look, m: &impl Measure, k: f32) -> Layout {
     let mut w = match &l.right {
         _ if text.is_empty() => HIGH,
         Right::Nothing => end + 18.0,
-        Right::Stop | Right::Check => end + 50.0,
+        Right::Stop => end + 50.0,
         Right::Answer => end + 14.0 + 54.0 + 6.0 + 54.0 + 6.0,
         Right::Mend(b) => end + 14.0 + wide(b) + 26.0 + 6.0,
     };
@@ -362,7 +348,7 @@ fn layout(l: &Look, m: &impl Measure, k: f32) -> Layout {
             let bw = wide(b) + 26.0;
             buttons.push((Press::Mend, [w - bw - 6.0, 6.0, bw, 32.0], b.clone()));
         }
-        Right::Nothing | Right::Check => {}
+        Right::Nothing => {}
     }
     let cross = (w + if l.bare() { CROSS_ALONE } else { CROSS_AT.0 }, CROSS_AT.1);
     Layout { w, h, top: TOP, text, text_w, note, note_at, mic: None, cross, buttons }
@@ -992,7 +978,7 @@ impl Stage {
     fn new(buttons: StopButton, own: Sender<Cmd>, wish: Box<dyn Fn(Wish)>) -> Result<Self> {
         let [x0, y0, x1, y1] = display((0, 0));
         let k = scaling((0, 0));
-        let state = State { face: Face::default(), engine: Engine::Off, note: None, done: None, hint: None, trouble: None, typing: None, last: String::new(), stopped: None, hidden: false };
+        let state = State { face: Face::default(), engine: Engine::Off, note: None, hint: None, trouble: None, typing: None, stopped: None, hidden: false };
         let d2 = D2::new()?;
         let layout = layout(&Look::ball(Pose::Rest), &d2, k);
         Ok(Self {
@@ -1401,12 +1387,6 @@ impl Stage {
                 p.round([bx, by, bw, bh], bh / 2.0, if *press == Press::No { SOFT } else { DARK }, white * ink);
             }
         }
-        if look.right == Right::Check {
-            let (cx, cy) = (x + (w - HIGH / 2.0) * k, y + HIGH / 2.0 * k);
-            let at = |dx: f32, dy: f32| (cx + dx * k, cy + dy * k);
-            p.line(at(-5.5, 0.5), at(-1.5, 4.5), 2.0 * k, INK, ink);
-            p.line(at(-1.5, 4.5), at(5.5, -4.0), 2.0 * k, INK, ink);
-        }
         if let Some([mx, my, side, _]) = self.layout.mic {
             let mid = (x + (mx + shift + side / 2.0) * k, y + (my + h - self.layout.h + side / 2.0) * k);
             let r = side / 2.0 * k;
@@ -1480,7 +1460,7 @@ mod tests {
     }
 
     fn state(face: Face) -> State {
-        State { face, engine: Engine::On, note: None, done: None, hint: None, trouble: None, typing: None, last: String::new(), stopped: None, hidden: false }
+        State { face, engine: Engine::On, note: None, hint: None, trouble: None, typing: None, stopped: None, hidden: false }
     }
 
     fn bar(text: &str, stop: bool, moves: bool) -> Option<Bar> {
@@ -1517,18 +1497,18 @@ mod tests {
     }
 
     #[test]
-    fn done_and_notes_go_away_by_themselves() {
+    fn notes_go_away_by_themselves_and_the_end_of_a_task_says_nothing() {
         let now = Instant::now();
-        let mut s = state(Face { open: true, up: true, bar: bar("整理照片", true, true), named: true, ..Default::default() });
-        s.told(Front::Face(s.face.clone()));
-        s.told(Front::Done);
-        s.told(Front::Face(Face { open: true, up: true, ..Default::default() }));
-        let l = s.look(now).unwrap();
-        assert_eq!((l.text.as_str(), l.right), ("整理照片", Right::Check));
-        assert!(s.next(now).is_some_and(|d| d <= DONE_STAYS + Duration::from_millis(50)));
-        assert!(s.look(now + DONE_STAYS * 2).unwrap().bare());
+        let work = |face: Face| Face { bar: bar("整理照片", true, true), named: true, ..face };
+        for (face, after) in [(Face { open: true, up: true, ..Default::default() }, Look::ball(Pose::Rest)), (Face { live: true, open: true, up: true, mic: true, ..Default::default() }, Look::words("聆听中", Right::Stop, Pose::Rest))] {
+            let mut s = state(work(face.clone()));
+            s.told(Front::Face(face));
+            assert_eq!(s.look(now), Some(after));
+        }
+        let mut s = state(Face { open: true, up: true, ..Default::default() });
         s.told(Front::Note("麦克风已静音".into()));
-        assert_eq!(s.look(now + DONE_STAYS * 2).unwrap().note, "麦克风已静音");
+        assert_eq!(s.look(now).unwrap().note, "麦克风已静音");
+        assert!(s.next(now).is_some_and(|d| d <= NOTE_STAYS + Duration::from_millis(50)));
         assert!(s.look(now + NOTE_STAYS * 2).unwrap().bare());
         s.engine = Engine::Off;
         assert_eq!(s.look(now), None);
@@ -1676,7 +1656,7 @@ mod tests {
                 let mut s = Stage::new(StopButton::default(), channel().0, Box::new(|_| {})).unwrap();
                 s.move_to([0, 0, (460.0 * k) as i32, (110.0 * k) as i32], k);
                 let (cw, ch) = ((460.0 * k) as u32, (110.0 * k) as u32);
-                let mut all = image::RgbImage::new(cw * 2, ch * (faces.len() as u32 + 8));
+                let mut all = image::RgbImage::new(cw * 2, ch * (faces.len() as u32 + 7));
                 let mut row = 0;
                 let mut take = |s: &mut Stage| {
                     s.settle();
@@ -1709,9 +1689,6 @@ mod tests {
                     s.out = false;
                 }
                 s.on(Cmd::Told(Front::Face(live.clone())));
-                s.on(Cmd::Told(Front::Done));
-                take(&mut s);
-                s.state.done = None;
                 s.on(Cmd::Told(Front::Note("找到 3 个排行榜，都打开了。".into())));
                 take(&mut s);
                 s.state.note = None;

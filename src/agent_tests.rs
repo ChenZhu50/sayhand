@@ -497,8 +497,7 @@ async fn stop_and_done_clear_the_log() {
     let id = r.flight();
     r.reply(id, Action::Done);
     r.a.flights.clear();
-    r.a.task.finished = Some(Instant::now() - Duration::from_secs(4));
-    r.silence(3500);
+    later(&mut r);
     assert!(r.a.task.heard.is_empty());
 
     let mut r = rig("spoken");
@@ -522,8 +521,10 @@ fn typed(name: &str) -> Rig {
 
 /// Let the time after which a finished task is forgotten go by.
 fn later(r: &mut Rig) {
-    r.a.task.finished = r.a.task.finished.map(|_| Instant::now() - Duration::from_secs(4));
-    r.silence(4000);
+    let long = STANDS_BY + Duration::from_secs(1);
+    r.a.task.finished = r.a.task.finished.map(|_| Instant::now() - long);
+    r.a.touch -= long;
+    r.silence(long.as_millis() as u64);
 }
 
 #[tokio::test]
@@ -795,8 +796,8 @@ async fn a_click_of_the_user_brings_the_next_step() {
     let id = r.flight();
     r.answers(id, vec![Action::Done]);
     // long after the task would have been forgotten
-    r.a.task.finished = Some(Instant::now() - Duration::from_secs(20));
-    r.silence(20_000);
+    r.a.task.ends();
+    later(&mut r);
     assert_eq!(r.a.task.heard, "怎么改分辨率", "the marks still show the user what to do");
     // people talk meanwhile
     r.hear("晚上吃什么", 0.1, 0.0);
@@ -969,7 +970,7 @@ async fn wiping_and_showing_again_need_no_look_at_the_screen() {
     assert!(r.a.task.finished.is_some() && r.a.flights.is_empty());
     r.a.task.steps.push(Step::plain(9, "type_text(\"走\")", "", "done"));
     r.hear("吧", 0.9, 0.9);
-    assert!(r.a.task.finished.is_none(), "but it may belong to a dictation");
+    assert_eq!(r.asked(), Some("speech"), "but it may belong to a dictation");
     r.a.stop_task("完成");
     r.hear("啥", 0.9, 0.1);
     r.hear("刚才说的啥", 0.9, 0.1);
@@ -1099,8 +1100,7 @@ async fn marks_outlive_the_task_but_not_a_double_escape() {
     r.answers(id, vec![say_so("飞白 Lite", true)]);
     r.wait_for_question();
     r.a.flights.clear();
-    r.a.task.finished = Some(Instant::now() - Duration::from_secs(4));
-    r.silence(4000);
+    later(&mut r);
     assert!(r.a.task.heard.is_empty() && r.marks() == ["r1"], "the task is over, the answer can still be read");
     r.a.on_guard(GuardEv::Stop);
     std::thread::sleep(Duration::from_millis(60));
@@ -1289,8 +1289,7 @@ async fn texts_that_were_meant_to_stay_are_looked_at_again() {
         assert_eq!(r.wait_for_question(), Some(REVIEW));
         let id = r.flight();
         r.answers(id, vec![Action::Done]);
-        r.a.task.finished = Some(Instant::now() - Duration::from_secs(4));
-        r.silence(9000);
+        later(&mut r);
         assert!(r.a.task.heard.is_empty(), "the task is over");
         r
     };
@@ -2966,18 +2965,100 @@ async fn once_it_is_done_other_talk_starts_nothing() {
     r.a.flights.retain(|_, f| !f.quick);
     let id = r.flight();
     r.answers(id, vec![Action::Done]);
-    assert!(r.a.task.finished.is_some() && !r.a.open());
-    for _ in 0..5 {
+    assert!(r.a.task.finished.is_some() && r.a.open(), "he may be looking at it and go on in a moment");
+    for i in 0..5 {
         r.talk("晚上吃什么");
         later_on(&mut r, 5000);
+        assert!(r.a.bar().is_none(), "nothing is to be seen of it");
+        if i < IN_VAIN {
+            assert_eq!(r.asked(), Some("meanwhile"), "{i}");
+            assert!(r.a.notes("meanwhile", false, false).contains("秒前就办完了"));
+            r.wait_answer(WaitFor::User);
+        }
         r.silence(1600);
-        assert!(r.a.flights.is_empty() && r.a.bar().is_none());
+        assert!(r.a.flights.is_empty(), "{i}: that was not meant for it, so Live decides again");
     }
-    assert!(r.a.task.finished.is_some(), "it is over, whatever is said in the room");
+    assert!(r.a.task.finished.is_some() && !r.a.open(), "it is over, whatever is said in the room");
     // the next request is one again
     r.hear("再打开计算器", 0.9, 0.9);
     assert_eq!(r.asked(), Some("speech"));
     assert!(r.a.task.finished.is_none() && r.a.open());
+}
+
+/// "Open the issues on GitHub", he reads them, "and now the second one".
+#[tokio::test]
+async fn whoever_reads_what_came_of_it_can_simply_go_on() {
+    let done = |name: &str| {
+        let mut r = by_task(name);
+        r.a.cfg.model.quick = false;
+        r.hear("看一下 GitHub 上的 issue", 0.9, 0.9);
+        let id = r.flight();
+        r.reply(id, named("看 issue"));
+        r.reply(id, click(9, 9));
+        r.done(true);
+        let id = r.flight();
+        r.answers(id, vec![Action::Done]);
+        assert!(r.a.task.finished.is_some() && r.a.name.is_none() && r.a.bar().is_none());
+        // he reads, scrolls and clicks around
+        r.a.on_guard(GuardEv::Takeover(Touch::Wheel));
+        assert!(r.a.paused.is_none(), "nothing is under way that he could interrupt");
+        r
+    };
+    let mut r = done("stand-by");
+    let pass = |r: &mut Rig, s: u64| {
+        let t = Duration::from_secs(s);
+        r.a.task.finished = r.a.task.finished.map(|f| f - t);
+        (r.a.task.touched, r.a.touch) = (r.a.task.touched - t, r.a.touch - t);
+        r.a.task.last_heard -= t;
+        r.a.on_tick();
+    };
+    pass(&mut r, 50);
+    assert!(r.a.open(), "one without a name would be dropped by now if it were still going on");
+    // Live is not sure, and it is asked all the same. It only waits, so it stands by as before
+    r.talk("嗯这个");
+    r.silence(750);
+    assert_eq!(r.asked(), Some("silence"));
+    r.wait_answer(WaitFor::User);
+    assert!(r.a.task.finished.is_some() && r.a.open());
+    // now it does something: the task goes on as if it had never ended
+    r.talk("看第二个");
+    r.silence(750);
+    let id = r.flight();
+    r.reply(id, click(100, 100));
+    assert!(r.a.task.finished.is_none());
+    r.a.show_bar();
+    assert_eq!(r.tag(), ("看 issue", true));
+    r.done(true);
+    let id = r.flight();
+    r.answers(id, vec![Action::Done]);
+    assert_eq!((r.a.task.vain, r.a.task.steps.iter().filter(|s| s.text.starts_with("click")).count()), ((0, 0), 2), "all in one task");
+    // after a minute without a word or a touch it is over
+    pass(&mut r, 58);
+    assert!(r.a.open() && !r.a.task.steps.is_empty());
+    r.a.on_guard(GuardEv::Takeover(Touch::Button));
+    pass(&mut r, 30);
+    assert!(r.a.open(), "he is still at it");
+    pass(&mut r, 31);
+    assert!(!r.a.open() && r.a.task.steps.is_empty() && r.a.past.len() == 1);
+
+    // whoever is certainly heard sees that at once
+    let mut r = done("stand-by-sure");
+    r.hear("看第二个", 0.9, 0.9);
+    r.a.show_bar();
+    assert_eq!((r.asked(), r.tag()), (Some("speech"), ("执行中", true)));
+
+    for (i, end) in ["停", "谢谢", "Esc"].into_iter().enumerate() {
+        let mut r = done(&format!("stand-by-end-{i}"));
+        if i == 2 {
+            r.a.on_guard(GuardEv::Stop);
+        } else {
+            r.a.task.last_heard -= Duration::from_secs(2);
+            r.a.on_heard(end, 0);
+            r.silence(500);
+        }
+        assert!(!r.a.open() && r.a.task.steps.is_empty() && r.a.flights.is_empty(), "{end}");
+        assert!(r.a.earlier().contains("It was finished."), "{end}: and nothing of it was stopped");
+    }
 }
 
 #[tokio::test]
@@ -2993,7 +3074,8 @@ async fn it_can_end_while_everybody_goes_on_talking() {
     // the verdict on the last words comes later: they were for us
     r.a.on_decision(0.9, 0.9);
     assert_eq!(r.asked(), Some("speech"));
-    assert!(r.a.task.finished.is_none());
+    r.wait_answer(WaitFor::User);
+    assert!(r.a.task.finished.is_some() && r.a.task.vain.0 == 0, "the model did nothing about them");
 
     // words nobody has judged yet may be for us, so the answer that did not know them ends nothing
     let mut r = agreed("task-end-more", true);
@@ -3150,7 +3232,9 @@ async fn what_was_agreed_on_for_good_ends_only_when_somebody_says_so() {
     later_on(&mut r, 1000);
     let id = r.flight();
     r.answers(id, vec![Action::Done]);
-    assert!(!r.a.open() && !r.a.task.lasting && r.a.bar().is_none());
+    assert!(r.a.task.finished.is_some() && !r.a.task.lasting && r.a.bar().is_none());
+    later(&mut r);
+    assert!(!r.a.open());
 }
 
 /// The user clicks something in between, and says nothing.

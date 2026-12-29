@@ -153,6 +153,41 @@ async fn what_the_user_has_changed_meanwhile_is_not_overwritten() {
     assert!(!r.a.kept.pending() && r.log().contains("remember -> failed"));
 }
 
+/// Something else is begun while the first task still stands by.
+#[tokio::test]
+async fn another_name_closes_the_record_of_the_task_before() {
+    let mut r = rig("records-next");
+    let m = with_memory(&mut r);
+    let today = chrono::Local::now().date_naive();
+    let name = |n: &str| Action::Task { name: Some(n.into()), lasting: false };
+    let does = |r: &mut Rig, words: &str, first: Action, app: &str| {
+        r.hear(words, 0.9, 0.9);
+        let id = r.flight();
+        r.reply(id, first);
+        let then = m.told(today, today, today);
+        r.reply(id, Action::OpenApp { name: app.into() });
+        r.done(true);
+        let id = r.flight();
+        r.answers(id, vec![Action::Done]);
+        then
+    };
+    let then = does(&mut r, "帮我把便宜的那家记下来", name("比较价格"), "记事本");
+    assert!(!then.contains("比较价格"));
+    // under the same name it is still the same task
+    let then = does(&mut r, "再查一家", name("比较价格"), "Google Chrome");
+    assert!(!then.contains("比较价格") && r.a.task.recorded == (0, 0));
+    let then = does(&mut r, "把下载文件夹整理一下", name("整理下载"), "文件资源管理器");
+    for there in ["帮我把便宜的那家记下来", "再查一家", "You called it: 比较价格.", "Google Chrome", " 2 steps. It was finished."] {
+        assert!(then.contains(there), "{there}\n{then}");
+    }
+    assert!(!then.contains("整理下载") && !then.contains("下载文件夹"), "{then}");
+    r.a.stop_task("完成");
+    let all = m.told(today, today, today);
+    for once in ["You called it: 比较价格.", "You called it: 整理下载.", "把下载文件夹整理一下", "记事本", "文件资源管理器"] {
+        assert_eq!(all.matches(once).count(), 1, "{once}\n{all}");
+    }
+}
+
 #[tokio::test]
 async fn a_task_that_is_over_is_written_down_and_can_be_looked_up() {
     let mut r = rig("records");

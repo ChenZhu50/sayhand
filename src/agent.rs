@@ -52,6 +52,11 @@ const SILENCE_LOOKS: usize = 2;
 const SECOND_LOOK: Duration = Duration::from_millis(800);
 const PHRASE_SETTLED: Duration = Duration::from_millis(450);
 const DONE_CLEAR: Duration = Duration::from_secs(3);
+/// But whoever has had a page opened reads it first and then goes on. So for this long after the last word, the last touch of the user and the
+/// end itself the task stands by, and what is said goes to the model as if it were not over yet.
+const STANDS_BY: Duration = Duration::from_secs(60);
+/// So many times it may turn out that this was not meant for it. Then Live decides again what is.
+const IN_VAIN: u32 = 2;
 const CHATTER_CLEAR: Duration = Duration::from_secs(8);
 /// A few characters said right after a question before a risky step belong to the answer; later they are something new.
 const CONFIRM_FRESH: Duration = Duration::from_secs(60);
@@ -157,6 +162,7 @@ const HOTKEY_STOP: &str = "连按两次 Esc";
 const PRESSED_STOP: &str = "停止按钮";
 const CONFIRMED: &str = "the user confirmed; do exactly this step now, once";
 const STOPPED: &str = "The user stopped this before it was finished.";
+const FINISHED: &str = "It was finished.";
 
 pub enum Ev {
     Listen(u64, ListenEv),
@@ -260,6 +266,13 @@ struct Task {
     touched: Instant,
     last_heard: Instant,
     finished: Option<Instant>,
+    /// What it was called then, and how much had been said and done, in words and steps.
+    was: Option<String>,
+    over: (usize, usize),
+    /// So much of it was another task, which stands on record already.
+    recorded: (usize, usize),
+    /// So many questions about new words have led to nothing since it was over, and how far the last of them had read.
+    vain: (u32, usize),
     /// Speech since the last pause, for whole-phrase checks.
     utterance: String,
     phrase_checked: bool,
@@ -337,6 +350,10 @@ impl Task {
             touched: now,
             last_heard: now,
             finished: None,
+            was: None,
+            over: (0, 0),
+            recorded: (0, 0),
+            vain: (0, 0),
             utterance: String::new(),
             phrase_checked: true,
             unseen: None,
@@ -403,6 +420,11 @@ impl Task {
         self.think &= !thought;
     }
 
+    /// Nothing is left to do.
+    fn ends(&mut self) {
+        (self.finished, self.over, self.vain) = (Some(Instant::now()), (self.led, self.steps.len()), (0, 0));
+    }
+
     /// What the executor still holds down, as far as the results say.
     fn holding(&self) -> Vec<&str> {
         let since = self.steps.iter().rposition(|s| s.text == "release" && s.result.starts_with(DONE)).map_or(0, |i| i + 1);
@@ -421,6 +443,8 @@ impl Task {
         self.unseen = None;
         self.led = self.led.min(self.meant);
         self.judged = self.judged.min(self.meant);
+        self.over.0 = self.over.0.min(self.meant);
+        self.recorded.0 = self.recorded.0.min(self.meant);
     }
 
     /// Something has already been done about everything that was said.
@@ -1184,7 +1208,9 @@ impl Agent {
         let named = self.name.is_some() && self.open();
         // the first answer may take a while, and until then nothing else shows that the user was heard
         let asked = self.whole() || self.flights.values().any(|f| !f.quick && f.ahead.is_none());
-        let working = (self.begun() || asked) && t.engaged && t.finished.is_none() && (at_work || named) && self.confirm.is_none();
+        // it goes on after the end, if that is certain
+        let again = self.stands_by() && self.surely_for_us() && self.flights.values().any(|f| !f.quick && !f.looks() && f.known.heard > t.over.0);
+        let working = (self.begun() || asked) && t.engaged && (t.finished.is_none() || again) && (at_work || named) && self.confirm.is_none();
         let text = match &self.name {
             _ if self.recording() => return Some(self.at_the_top("聆听中", working, false)),
             _ if self.listening() && !self.key_is_down() => return Some(self.at_the_top("正在转写", working, true)),
@@ -1210,7 +1236,46 @@ impl Agent {
     /// A task is going on: the model has taken it up and has not said that it is over. Whatever is said now goes to the model, which knows
     /// what was agreed on, and not only what Live takes for a request. It is not for ever, for a model may forget to say that it is through.
     fn open(&self) -> bool {
-        self.by_task() && self.task.engaged && self.task.finished.is_none() && self.begun() && !self.talked_enough()
+        self.by_task() && self.task.engaged && (self.task.finished.is_none() || self.stands_by()) && self.begun() && !self.talked_enough()
+    }
+
+    /// It is over, but the user may just be looking at what came of it, and go on from there.
+    fn stands_by(&self) -> bool {
+        self.by_task() && self.task.finished.is_some() && self.task.vain.0 < IN_VAIN
+    }
+
+    /// It is over, and there is nothing new that the model could be asked about.
+    fn settled(&self) -> bool {
+        self.task.finished.is_some() && !(self.task.more && self.stands_by())
+    }
+
+    /// Live has heard everything that was said, and takes the last of it for ours.
+    fn surely_for_us(&self) -> bool {
+        self.task.judged == self.task.heard.len() && self.task.addressed >= self.cfg.live.gate
+    }
+
+    /// The task was over already when this was asked.
+    fn after_the_end(&self, id: u64) -> bool {
+        self.task.finished.is_some_and(|t| self.flights.get(&id).is_some_and(|f| f.known.asked > t))
+    }
+
+    /// The model does something again in a task that was over, so it goes on, under the name it had.
+    fn goes_on(&mut self) {
+        if self.task.finished.take().is_some() {
+            self.log.ev("goes_on", json!({"name": self.task.was.is_some()}));
+            (self.task.more, self.task.vain) = (false, (0, 0));
+            self.name = self.name.take().or(self.task.was.take());
+        }
+    }
+
+    /// The model gives what is wanted now a name. If that is not the one it had, the task that stood by is over for good, and this is another.
+    fn goes_on_as(&mut self, name: &str) {
+        if self.task.called.as_deref() != Some(name) {
+            self.log.ev("another_task", json!({}));
+            self.put_on_record(&self.task, self.task.over, FINISHED);
+            (self.task.recorded, self.task.begun, self.task.answers) = (self.task.over, Some((Instant::now(), self.ledger.model())), 0);
+        }
+        self.goes_on();
     }
 
     /// People have talked for so long without the model doing anything about it that they cannot mean us.
@@ -1650,7 +1715,7 @@ impl Agent {
         self.task.spoken_to();
         self.stopped = false;
         self.take_up_again();
-        if !self.go_on() || self.task.finished.is_some() {
+        if !self.go_on() || self.settled() {
             return; // nothing new was said since then
         }
         self.let_quick_ones_go();
@@ -1675,9 +1740,9 @@ impl Agent {
         }
     }
 
-    /// More was said after the task was over, and it is for us.
+    /// More was said after the task was over, and it is for us. As long as it stands by, the model says whether it goes on.
     fn take_up_again(&mut self) {
-        if std::mem::take(&mut self.task.more) {
+        if !self.stands_by() && std::mem::take(&mut self.task.more) {
             self.task.finished = None;
         }
     }
@@ -1711,7 +1776,7 @@ impl Agent {
         self.task.named.push(name.clone());
         let Some(frame) = self.picture().filter(|_| open) else { return };
         self.take_up_again();
-        if !self.go_on() || self.task.finished.is_some() {
+        if !self.go_on() || self.settled() {
             return;
         }
         self.task.spoken_to();
@@ -1788,7 +1853,9 @@ impl Agent {
             self.forget_talk();
         }
         self.task.engaged = true;
-        (self.task.finished, self.task.more) = (None, false);
+        if !(words && self.stands_by()) {
+            (self.task.finished, self.task.more) = (None, false);
+        }
         if words {
             self.task.spoken_to();
             self.task.addressed = self.task.addressed.max(self.cfg.live.gate);
@@ -1905,6 +1972,7 @@ impl Agent {
         // a look at the marks does not take the task up again
         self.task.resting &= looks;
         if !looks {
+            self.task.more = false;
             self.task.unseen.take_if(|_| why != AHEAD);
             (self.task.waiting, self.task.step) = (None, false);
             self.task.back_for = self.task.back_for.saturating_sub(1);
@@ -1967,7 +2035,7 @@ impl Agent {
     /// screen as it is now. The one that thinks goes on, and whichever moves first counts.
     fn ask_plainly(&mut self) {
         let after = Duration::from_millis(self.cfg.provider.plain_after_ms);
-        let busy = self.acting.is_some() || self.marking.is_some() || self.paused.is_some() || self.confirm.is_some() || self.look.is_some() || self.held.is_some() || self.task.finished.is_some();
+        let busy = self.acting.is_some() || self.marking.is_some() || self.paused.is_some() || self.confirm.is_some() || self.look.is_some() || self.held.is_some() || self.task.finished.is_some() && !self.stands_by();
         // one that has begun to write is as good as there
         if after.is_zero() || busy || self.flights.values().any(|f| f.plain || !f.quick && f.got) {
             return;
@@ -2058,7 +2126,9 @@ impl Agent {
                 text += &format!("\n{n}");
             }
         };
-        if self.open() && self.task.talked >= Duration::from_secs(self.cfg.live.task_talk_s) / 2 && self.cfg.live.task_talk_s > 0 {
+        if let Some(t) = self.task.finished.filter(|_| !after_marks(why)) {
+            note("just_done", &[("seconds", t.elapsed().as_secs())]);
+        } else if self.open() && self.task.talked >= Duration::from_secs(self.cfg.live.task_talk_s) / 2 && self.cfg.live.task_talk_s > 0 {
             note("still_open", &[("seconds", self.task.talked.as_secs())]);
         } else if self.task.only_looked >= ONLY_LOOKING {
             note("only_looking", &[("answers", self.task.only_looked as u64)]);
@@ -2273,7 +2343,10 @@ impl Agent {
         let result = match &a {
             Action::Task { name, lasting } => {
                 // out of sight for something small in between, it is still agreed on
-                if name.is_some() {
+                if let Some(n) = name {
+                    if self.after_the_end(flight) {
+                        self.goes_on_as(n);
+                    }
                     self.task.lasting = *lasting;
                     self.task.called = name.clone();
                 }
@@ -2376,7 +2449,7 @@ impl Agent {
         let paused = self.paused.is_some() && !self.open();
         let busy = self.acting.is_some() || self.look.is_some_and(|l| !self.can_wait(l.1)) || self.held.is_some() || paused || self.confirm.is_some();
         let asked = self.flights.values().filter(|f| !f.quick && f.ahead.is_none() && (f.got || !self.can_wait(f.why)));
-        if busy || self.task.finished.is_some() || self.task.trouble > 4 || asked.clone().any(|f| f.think && !f.used) || asked.count() >= self.cfg.model.max_parallel || self.picture().is_none() {
+        if busy || self.settled() || self.task.trouble > 4 || asked.clone().any(|f| f.think && !f.used) || asked.count() >= self.cfg.model.max_parallel || self.picture().is_none() {
             return;
         }
         self.task.engaged = true;
@@ -2596,7 +2669,7 @@ impl Agent {
                         // newer words may have changed the question; then the task goes on
                         let last = matches!(a, Action::Reply { finished: true, .. } | Action::Erase { only: true, .. } | Action::ShowAgain { .. });
                         if self.mark(id, a, size, Some(call)) {
-                            self.led_to(words, thought, looks);
+                            self.led_to(id, words, thought, looks);
                             if last && !stale_words {
                                 self.finish();
                                 self.task.more |= by_task && newer;
@@ -2616,35 +2689,35 @@ impl Agent {
                         let overtaken = f.known.heard < self.task.heard.len() && whole;
                         if mine && self.confirm.is_none() && !overtaken {
                             f.won = true;
-                            self.led_to(words, thought, looks);
+                            self.led_to(id, words, thought, looks);
                             self.start_confirm(id, call, what);
                         }
                     }
                     Action::SwitchDisplay { screen } => {
                         if self.claim(id) {
                             (self.acting, self.marking) = (None, None);
-                            self.led_to(words, thought, looks);
+                            self.led_to(id, words, thought, looks);
                             self.switch_display(id, call, screen);
                         }
                     }
                     Action::LookBack { pages } => {
                         if self.claim(id) {
                             (self.acting, self.marking) = (None, None);
-                            self.led_to(words, thought, looks);
+                            self.led_to(id, words, thought, looks);
                             self.look_back(id, call, pages);
                         }
                     }
                     Action::PastDays { from, to } => {
                         if self.claim(id) {
                             (self.acting, self.marking) = (None, None);
-                            self.led_to(words, thought, looks);
+                            self.led_to(id, words, thought, looks);
                             self.past_days(id, call, from, to);
                         }
                     }
                     Action::LookCloser { part } => {
                         if self.claim(id) {
                             (self.acting, self.marking) = (None, None);
-                            self.led_to(words, thought, looks);
+                            self.led_to(id, words, thought, looks);
                             self.look_closer(id, call, part);
                             self.ask("look closer");
                         }
@@ -2652,7 +2725,7 @@ impl Agent {
                     a => {
                         if self.claim(id) && self.acting.as_ref().is_some_and(|a| !a.closed) {
                             self.marking = None;
-                            self.led_to(words, thought, looks);
+                            self.led_to(id, words, thought, looks);
                             self.begin(a.with_points(|p| frame.to_desktop(p.0, p.1, size)), call, target, false);
                         }
                     }
@@ -2676,6 +2749,14 @@ impl Agent {
                     self.task.only_looked = if steps > 0 { 0 } else { self.task.only_looked + 1 };
                 }
                 let f = self.flights.remove(&id).expect("found above");
+                // after the end it was asked about these words, and they were nothing to it. What Live takes for ours does not count
+                let t = &self.task;
+                let read = f.known.task == t.id && t.finished.is_some_and(|t| f.known.asked > t) && f.known.heard > t.vain.1;
+                let ours = t.judged >= f.known.heard && t.addressed >= self.cfg.live.gate;
+                if read && !ours && !f.quick && !f.looks() && !fruitless && !only_jots && f.waits != Some(WaitFor::Screen) {
+                    self.task.vain = (self.task.vain.0 + 1, f.known.heard);
+                    self.log.ev("in_vain", json!({"times": self.task.vain.0}));
+                }
                 // it waits for the rest of a sentence that is there by now
                 let half = !f.quick && f.known.open && !self.task.open && matches!(f.waits, Some(WaitFor::User));
                 let waits = f.waits.filter(|_| !half);
@@ -2699,7 +2780,7 @@ impl Agent {
                 } else if (only_jots || half) && self.acting.is_none() && self.flights.values().all(|f| f.quick) {
                     // the name comes first, the step with the next answer
                     self.ask("next step");
-                } else if (f.misread || fruitless) && !f.looks() && self.acting.is_none() && self.look.is_none() && self.task.finished.is_none() && self.flights.values().all(|f| f.quick) {
+                } else if (f.misread || fruitless) && !f.looks() && self.acting.is_none() && self.look.is_none() && (self.task.finished.is_none() || self.stands_by()) && self.flights.values().all(|f| f.quick) {
                     self.once_more("next step", "模型多次返回无效步骤", None);
                 }
             }
@@ -2736,9 +2817,12 @@ impl Agent {
     }
 
     /// An answer to these words has led to something. `looks`: it was only about the marks.
-    fn led_to(&mut self, words: usize, thought: bool, looks: bool) {
+    fn led_to(&mut self, id: u64, words: usize, thought: bool, looks: bool) {
         self.task.led_to(words, thought);
         if !looks {
+            if self.after_the_end(id) {
+                self.goes_on();
+            }
             self.taken_up(words);
         }
     }
@@ -2909,11 +2993,12 @@ impl Agent {
 
     fn finish(&mut self) {
         if self.task.finished.is_none() {
-            self.task.finished = Some(Instant::now());
-            (self.name, self.task.step, self.task.told, self.task.lasting) = (None, false, false, false);
+            self.task.ends();
+            // what the user has called off does not come back with the next small thing they want
+            self.task.was = self.name.take().filter(|_| !self.halted);
+            (self.task.step, self.task.told, self.task.lasting) = (false, false, false);
             self.tell("做完了");
             say!("✓ 完成");
-            ui::front(ui::Front::Done);
         }
     }
 
@@ -3530,8 +3615,8 @@ impl Agent {
             s.result = "stopped by the user; it may or may not have taken effect".into();
         }
         (task.back, task.waiting) = (vec![], None);
-        let ending = if task.finished.is_some() { "It was finished." } else if stopped { STOPPED } else { "It was not finished." };
-        self.put_on_record(&task, ending);
+        let ending = if task.finished.is_some() { FINISHED } else if stopped { STOPPED } else { "It was not finished." };
+        self.put_on_record(&task, (task.heard.len(), task.steps.len()), ending);
         self.past.push_back(Past { at: Instant::now(), task, ending });
         if self.past.len() > EARLIER {
             self.past.pop_front();
@@ -3607,7 +3692,7 @@ impl Agent {
             GuardEv::Confirm => self.answer(true, CONFIRMED),
             GuardEv::Refuse => {
                 self.answer(false, "the user refused");
-                self.task.finished = Some(Instant::now());
+                self.task.ends();
             }
             GuardEv::Session(true) => {
                 // what was typed goes on
@@ -3809,13 +3894,13 @@ impl Agent {
                 }
                 if phrases::is_refusal(&u) {
                     self.answer(false, "the user refused");
-                    self.task.finished = Some(now);
+                    self.task.ends();
                     return;
                 }
             } else if phrases::is_stop(&u) {
                 say!("■ 已停止");
                 return self.stop_task(SAID_STOP);
-            } else if phrases::is_finished(&u) && self.acting.is_none() && !(self.name.is_some() && self.open()) {
+            } else if phrases::is_finished(&u) && self.acting.is_none() && !(self.name.is_some() && self.open() && self.task.finished.is_none()) {
                 if !self.teaching() {
                     return self.stop_task("用户结束");
                 }
@@ -3825,7 +3910,7 @@ impl Agent {
                 } else {
                     self.ask("speech");
                 }
-                self.task.finished = Some(now);
+                self.task.ends();
             }
         }
         self.stops_while_talking(now);
@@ -3878,6 +3963,12 @@ impl Agent {
             s => s,
         };
         let talked_enough = self.by_task() && self.begun() && self.task.talked != SHUT && self.talked_enough() && quiet > DONE_CLEAR;
+        // so long nothing has been going on since the end. Marks may keep the task even then, but what is said is for Live to judge again
+        let since = self.task.finished.map_or(Duration::ZERO, |t| t.elapsed().min(quiet));
+        if self.stands_by() && since.min(self.touch.elapsed()) > STANDS_BY {
+            self.task.vain.0 = IN_VAIN;
+        }
+        let gone = !self.stands_by() && since > DONE_CLEAR;
         let calm = self.acting.is_none() && self.flights.is_empty() && self.look.is_none() && self.held.is_none() && self.put_off.is_none() && !self.listening();
         let free = calm && self.confirm.is_none();
         // a good moment to let the old pictures go
@@ -3890,12 +3981,12 @@ impl Agent {
             if quiet > CHATTER_CLEAR && self.task.heard.len() > self.task.meant {
                 self.forget_talk();
             }
-        } else if self.task.finished.is_some_and(|t| t.elapsed() > DONE_CLEAR) && quiet > DONE_CLEAR && free {
+        } else if gone && free {
             self.end_task("完成");
         } else if !self.task.engaged && !self.task.heard.is_empty() && quiet > CHATTER_CLEAR && free {
             // talk that was not meant for us is forgotten and never sent to the vision model
             self.stop_task("非指令");
-        } else if self.task.engaged && free && !waiting && self.task.again.is_none() && self.reopen.is_none() && (talked_enough || self.task.touched.elapsed() > Duration::from_secs(clear)) {
+        } else if self.task.engaged && free && !waiting && self.task.again.is_none() && self.reopen.is_none() && (talked_enough || self.task.finished.is_none() && self.task.touched.elapsed() > Duration::from_secs(clear)) {
             self.end_task(if talked_enough { "听到的话与任务无关" } else { "长时间无活动" });
         }
 
@@ -3921,7 +4012,7 @@ impl Agent {
             self.task.silence_looks += 1;
             let len = self.task.heard.len();
             let thinking = self.flights.values().any(|f| f.think && !f.used && f.known.heard == len);
-            let idle = self.acting.is_none() && self.confirm.is_none() && self.task.finished.is_none() && !thinking;
+            let idle = self.acting.is_none() && self.confirm.is_none() && !self.settled() && !thinking;
             // the second look is for a request that sounded unfinished
             let wanted = self.task.addressed >= self.cfg.live.gate || self.open() && (looks == 0 || self.task.unseen.is_some());
             if idle && wanted && self.task.trouble <= 4 {

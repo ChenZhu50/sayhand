@@ -208,20 +208,23 @@ impl Agent {
     // ---- what was done ----
 
     /// All of it is there when a task ends. What was typed is not kept.
-    pub(super) fn put_on_record(&self, t: &Task, ending: &'static str) {
-        let Some(m) = self.kept.memory.as_ref().filter(|m| m.records() && !self.practice && !t.steps.is_empty()) else { return };
+    /// `to`: so much of it, in words and steps. What was another task before that stands on record already.
+    pub(super) fn put_on_record(&self, t: &Task, to: (usize, usize), ending: &'static str) {
+        let steps = t.steps.get(t.recorded.1..to.1).unwrap_or_default();
+        let said = t.heard.get(t.recorded.0..to.0).unwrap_or(&t.heard);
+        let Some(m) = self.kept.memory.as_ref().filter(|m| m.records() && !self.practice && !steps.is_empty()) else { return };
         let at = |i: Instant| Local::now() - TimeDelta::from_std(i.elapsed()).unwrap_or_default();
-        let to: DateTime<Local> = at(t.touched);
+        let to: DateTime<Local> = at(t.finished.unwrap_or(t.touched));
         let from = t.begun.map_or(to, |b| at(b.0).min(to));
-        let acts: Vec<&Action> = t.steps.iter().filter(|s| !s.mark && s.result.starts_with(DONE)).flat_map(|s| &s.acts).collect();
+        let acts: Vec<&Action> = steps.iter().filter(|s| !s.mark && s.result.starts_with(DONE)).flat_map(|s| &s.acts).collect();
         let mut opened: Vec<String> = vec![];
         for a in &acts {
             if let Action::OpenApp { name } = a && !opened.contains(name) {
                 opened.push(name.clone());
             }
         }
-        let words = |kind: &str| t.steps.iter().filter(|s| s.text.starts_with(kind)).filter_map(|s| s.words.clone()).collect();
-        let e = Entry { said: t.heard.clone(), name: t.called.clone(), opened, steps: acts.len(), notes: words("take_note("), answers: words("reply("), ending };
+        let words = |kind: &str| steps.iter().filter(|s| s.text.starts_with(kind)).filter_map(|s| s.words.clone()).collect();
+        let e = Entry { said: said.into(), name: t.called.clone(), opened, steps: acts.len(), notes: words("take_note("), answers: words("reply("), ending };
         if let Err(e) = m.record(from, to, &e) {
             say!("！使用记录未写入：{e:#}");
             self.log.ev("record_failed", json!({"error": format!("{e:#}")}));
