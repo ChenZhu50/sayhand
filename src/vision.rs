@@ -1,5 +1,6 @@
 //! Requests to the model: what is new and a screenshot in, streamed function calls out. They go on one from the other over the
 //! connection of `conversation.rs`. Without it every request stands for itself and brings along all that is known.
+use crate::afterwards::{Over, note, writer};
 use crate::action::{ACT, Action, Fields, WATCH, aside, draws, ends_the_answer, fields, how_to_write, is_step, quick_tools, second_look_tools, steps, tools, wish_tools};
 use crate::auth::Auth;
 use crate::config::{Api, Provider};
@@ -127,6 +128,8 @@ const SILENT_THINKING: Duration = Duration::from_secs(60);
 const SECOND_LOOK: Duration = Duration::from_millis(3500);
 /// Whether something was meant for us is known after about half a second. Whoever takes so much longer is asked again.
 const MEANT: Duration = Duration::from_millis(2000);
+/// Nor for a note about a task that is over, and a computer at home may take a while.
+const NOTE: Duration = Duration::from_secs(60);
 /// Nobody waits for what is written down about the user's wishes.
 const WISHES: Duration = Duration::from_secs(20);
 /// Now and then an answer is off by a line or so, each time another one. So the same is asked so many times at once, and the first answer
@@ -583,7 +586,18 @@ impl Vision {
 
     /// Whether somebody who has said so much, and is still talking, can be helped already.
     pub async fn clear(&self, words: &str, hold: Hold) -> Result<bool, String> {
-        let mut body = json!({"model": self.provider.model, "reasoning": {"effort": "none"}, "max_output_tokens": 8, "instructions": self.prompts.note("clear", &[]), "input": format!("听到的：{words}")});
+        Ok(self.one_word("clear", &self.provider.model, 8, format!("听到的：{words}"), hold).await?.starts_with('能'))
+    }
+
+    /// Whether what the user wants is better thought through before the first step.
+    pub async fn hard(&self, words: &str, hold: Hold) -> Result<bool, String> {
+        // OpenAI takes no smaller number
+        Ok(self.one_word("hard", writer(&self.provider, &self.auth), 16, format!("他说：{words}"), hold).await?.starts_with('是'))
+    }
+
+    /// A question that is answered with one word. `name`: its rules among the notes, and what it is called in the records.
+    async fn one_word(&self, name: &str, model: &str, most: u32, input: String, hold: Hold) -> Result<String, String> {
+        let mut body = json!({"model": model, "reasoning": {"effort": "none"}, "max_output_tokens": most, "instructions": self.prompts.note(name, &[]), "input": input});
         if self.provider.api == Api::OpenAi {
             body["store"] = json!(false);
         }
@@ -600,8 +614,8 @@ impl Vision {
                 said = r["output"].as_array().into_iter().flatten().filter_map(|o| o["content"].as_array()).flatten().filter_map(|c| c["text"].as_str()).collect();
                 r
             };
-            self.book(hold, "clear", "", &r);
-            anyhow::Ok(said.trim().starts_with('能'))
+            self.book(hold, model, name, "", &r);
+            anyhow::Ok(crate::wire::without_thoughts(&said).trim().to_string())
         };
         tokio::time::timeout(SECOND_LOOK, ask).await.map_err(|_| "too late".to_string())?.map_err(|e| self.auth.redact(&format!("{e:#}")))
     }
@@ -636,15 +650,32 @@ impl Vision {
             })
             .await?;
         let tier = r["service_tier"].as_str().filter(|_| self.auth.plan().is_none()).unwrap_or(&m.tier);
-        self.book(hold, "wishes", tier, &r);
+        self.book(hold, &m.model, "wishes", tier, &r);
         change.context("回答无法读取")
     }
 
+    /// What is worth knowing some days later about a task that is over. None: nothing.
+    pub async fn note(&self, over: &Over, hold: Hold) -> Result<Option<String>, String> {
+        let ask = async {
+            let mut body = over.question(&self.prompts, &self.provider, &self.auth);
+            let model = body["model"].as_str().unwrap_or_default().to_string();
+            if let Some(p) = self.auth.plan() {
+                p.fit(&mut body)?;
+            }
+            let mut said = String::new();
+            let r = self.in_pieces(body, |e| said += e["delta"].as_str().filter(|_| e["type"] == "response.output_text.delta").unwrap_or("")).await?;
+            self.book(hold, &model, "note", "", &r);
+            let text = if said.is_empty() { written(&r).unwrap_or("") } else { &said };
+            anyhow::Ok(note(crate::wire::without_thoughts(text).trim()))
+        };
+        tokio::time::timeout(NOTE, ask).await.map_err(|_| "超时".to_string())?.map_err(|e| self.auth.redact(&format!("{e:#}")))
+    }
+
     /// Write down what a small question on the side has cost. `what`: which one it was.
-    fn book(&self, hold: Hold, what: &str, tier: &str, r: &Value) {
-        let (m, plan) = (&self.provider, self.auth.plan().is_some());
-        let worth = token_cost(&m.model, &m.price, tier, &r["usage"]);
-        let mut info = json!({"model": m.model, what: true, "usage": r["usage"]});
+    fn book(&self, hold: Hold, model: &str, what: &str, tier: &str, r: &Value) {
+        let plan = self.auth.plan().is_some();
+        let worth = token_cost(model, &self.provider.price, tier, &r["usage"]);
+        let mut info = json!({"model": model, what: true, "usage": r["usage"]});
         if plan {
             info["worth"] = json!(worth);
         }

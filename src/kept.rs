@@ -1,7 +1,9 @@
 //! What is kept about the user, as whoever is at work uses it. Their preferences go along with the first question of a conversation, so that
 //! nothing of what the model has read already has to be read anew when they change. What the user says about them is worked in once they have
-//! stopped talking, by a question of its own, which gets to see their words and nothing else. And a task that is over is written down.
+//! stopped talking, by a question of its own, which gets to see their words and nothing else. And a task that is over is written down, with a
+//! sentence about what came of it, which is a question of its own as well.
 use super::*;
+use crate::afterwards::{self, Over};
 use crate::memory::{self, Change, Entry, MOST, Memory};
 use chrono::{DateTime, Local, NaiveDate, TimeDelta};
 use std::time::SystemTime;
@@ -225,10 +227,46 @@ impl Agent {
         }
         let words = |kind: &str| steps.iter().filter(|s| s.text.starts_with(kind)).filter_map(|s| s.words.clone()).collect();
         let e = Entry { said: said.into(), name: t.called.clone(), opened, steps: acts.len(), notes: words("take_note("), answers: words("reply("), ending };
-        if let Err(e) = m.record(from, to, &e) {
-            say!("！使用记录未写入：{e:#}");
-            self.log.ev("record_failed", json!({"error": format!("{e:#}")}));
+        let mark = match m.record(from, to, &e) {
+            Ok(m) => m,
+            Err(e) => {
+                say!("！使用记录未写入：{e:#}");
+                return self.log.ev("record_failed", json!({"error": format!("{e:#}")}));
+            }
+        };
+        let done = steps.iter().filter(|s| !s.mark && s.result.starts_with(DONE));
+        let over = Over {
+            steps: done.flat_map(|s| s.acts.iter().filter_map(|a| afterwards::step(a, s.what.as_deref()))).collect(),
+            texts: e.notes.into_iter().chain(e.answers).collect(),
+            said: e.said,
+            ending,
+        };
+        if let Some(mark) = mark.filter(|_| over.worth_a_note()) {
+            self.write_note(mark, over);
         }
+    }
+
+    /// What came of it all, in a sentence or two, for a day on which the user wants to go on with it. Nobody waits for that.
+    fn write_note(&self, mark: memory::Mark, over: Over) {
+        let (vision, log, memory) = (self.vision.clone(), self.log.clone(), self.kept.memory.clone());
+        let Some(hold) = self.ledger.hold(afterwards::writer(&vision.provider, &vision.auth), &self.cfg.provider.tier, 0) else { return };
+        tokio::spawn(async move {
+            let t0 = Instant::now();
+            let note = vision.note(&over, hold).await;
+            let mut out = json!({"ms": t0.elapsed().as_millis() as u64, "steps": over.steps.len()});
+            match note {
+                Ok(Some(text)) => {
+                    out["note"] = log.private(&text);
+                    if let Some(Err(e)) = memory.map(|m| m.note(&mark, &text)) {
+                        out["error"] = json!(format!("{e:#}"));
+                    }
+                }
+                Ok(None) => {}
+                // then the record says what it says
+                Err(e) => out["error"] = json!(e),
+            }
+            log.ev("note", out);
+        });
     }
 
     /// The model wants to know what the user did on these days.

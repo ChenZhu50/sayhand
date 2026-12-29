@@ -21,7 +21,7 @@ hedge_ms = 2500                    # send a second request when one shows no act
 auth = "api_key"                   # api_key | chatgpt: use a ChatGPT plan, after `sayhand login`
 model = "gpt-6.1-terra"
 effort = "none"                    # reasoning effort: none | low | medium | high, as far as the model supports it
-think = "medium"                   # effort for the first step when Live asks for planning; "none" disables it
+think = "medium"                   # effort for the first step of a task that needs a plan; "none" disables it
 tier = "fast"                      # fast | default: requests without the fast mode, half the price per token, may be slower. "Speed" in the settings window
 small_height = 600                 # screenshot size: as many pixels as a 16:9 picture of this height; the model can request 1080. 0: always 1080
 keep_tokens = 32000                # drop old screenshots when the conversation exceeds this
@@ -31,7 +31,7 @@ key_env = "OPENAI_API_KEY"
 [provider.deepseek]
 model = "deepseek-flash"           # needs image input
 effort = "none"                    # none | low | high | max. Text-only requests always use none
-think = "high"                     # only with live
+think = "high"                     # effort for the first step of a task that needs a plan; "none" disables it
 small_height = 0                   # 0: the largest size DeepSeek does not scale down (1722x966 for 16:9)
 show_press = true                  # after a click without visible change, attach an enlarged crop of that spot
 ahead = true                       # think about the first step while it is still being decided whether you have said enough, or whether you meant the assistant

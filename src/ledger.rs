@@ -53,6 +53,10 @@ fn tier_factor(tier: &str) -> f64 {
 }
 
 pub fn token_cost(model: &str, own: &Price, tier: &str, usage: &Value) -> f64 {
+    // some say themselves what it has cost
+    if let Some(usd) = usage["cost"].as_f64() {
+        return usd;
+    }
     let n = |v: &Value| v.as_f64().unwrap_or(0.0);
     let d = &usage["input_tokens_details"];
     let (cached, write) = (n(&d["cached_tokens"]), n(&d["cache_write_tokens"]));

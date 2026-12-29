@@ -41,6 +41,9 @@ use kept::{Kept, Wishes};
 #[path = "open_mic.rs"]
 mod open_mic;
 pub use open_mic::Meant;
+#[path = "forethought.rs"]
+mod forethought;
+use forethought::Weighed;
 #[path = "live_decisions.rs"]
 mod live_decisions;
 #[path = "overtaken.rs"]
@@ -190,6 +193,7 @@ pub enum Ev {
     Meant(Meant),
     /// What the user wants to be different about their preferences.
     Wishes(Wishes),
+    Weighed(Weighed),
     Typed(crate::console_input::Typed),
     /// The program goes on without this agent: with other settings, or not at all.
     Leave,
@@ -353,6 +357,8 @@ struct Task {
     led: usize,
     /// Finding out or planning comes before the next step.
     think: bool,
+    /// For so much of what was heard it has been asked whether it needs that.
+    weighed: usize,
     /// Something is going on on the screen that has to be over first: the last look at it, and what it showed.
     waiting: Option<(Instant, Arc<Frame>)>,
     waiting_since: Instant,
@@ -417,6 +423,7 @@ impl Task {
             wrote: false,
             led: 0,
             think: false,
+            weighed: 0,
             waiting: None,
             waiting_since: now,
             back: vec![],
@@ -1239,6 +1246,7 @@ impl Agent {
             Ev::Clear(id, len, clear) => self.on_clear(id, len, clear),
             Ev::Meant(m) => self.on_meant(m),
             Ev::Wishes(w) => self.on_wishes(w),
+            Ev::Weighed(w) => self.on_weighed(w),
             Ev::Typed(t) => self.on_typed(t),
             Ev::Leave => {}
         }
@@ -2076,6 +2084,9 @@ impl Agent {
             f.ask = again;
         }
         self.head = self.head.take().or(head);
+        if !looks {
+            self.weigh();
+        }
     }
 
     /// Nobody likes to watch a computer that does nothing. What is thought about for too long is asked once more without thinking, about the
@@ -2792,7 +2803,7 @@ impl Agent {
                     return;
                 }
                 // It is told once how to answer. If it goes on like that, what it writes is what it has to say
-                if self.task.wrote || self.writes && self.task.steps.is_empty() {
+                if self.task.wrote || self.writes && !self.task.dealt_with() {
                     f.spoke = true;
                     (self.writes, self.task.wrote) = (true, false);
                     let action = Action::Reply { near: None, look: Look::default(), stay: Stay::Long, text: clip(text.trim(), WRITTEN_SHOWN), finished: true };

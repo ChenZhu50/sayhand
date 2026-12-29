@@ -17,7 +17,15 @@ meant = """一个人坐在 Windows 电脑前，麦克风一直开着。电脑里
 - 在跟旁边的人聊天、打电话教别人操作、视频里的讲解和台词、念稿子举的例子、自己嘀咕，不是。看前几行就知道当时是哪一种；但他随时会在中间插一句给助手的。
 只回答一个字：是 或 否。"""
 
-# Live asked for planning first ([provider.*] think)
+# a longer request, and no Live to judge it: does it take a plan ([provider.*] think)? A request of its own, at the same time as the first step, answered with 是 or 否
+hard = """一个人坐在 Windows 电脑前，让电脑助手替他做事。助手看着屏幕一步步点鼠标、打字，平时不停下来想。下面是他说的话。
+判断：动手之前，是不是要先查清楚、比较一下，或者想好先后？
+- 要从几个地方找到东西再合起来，要在几样里挑，有好几个条件要一起满足，做错顺序就得重来，要自己构思一篇东西：是。
+- 看着屏幕就知道下一步的，步骤多也一样，比如开程序、搜索、播放、改几个字、照他说的内容填：否。
+- 聊天，问屏幕上的东西：否。
+拿不准就是否。只回答一个字：是 或 否。"""
+
+# the answer to that was 是, or Live asked for planning first
 think = "这件事要先弄清楚或者先计划一下。先把整条路想一遍，再把现在能做的都写出来。"
 
 # old screenshots are about to be dropped ([provider.*] keep_tokens); sent once, with a request that is made anyway

@@ -403,6 +403,23 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_service_of_the_users_own_is_asked_in_its_own_way() {
+        use crate::hearing::Way;
+        use crate::wire::tests::service;
+        let (url, asked) = service(|_| (200, "application/json", json!({"choices": [{"message": {"content": "打开记事本。"}}]}).to_string())).await;
+        let d = desk("own");
+        let own = Heard { address: format!("{url}/v1/chat/completions"), way: Way::Message, ms: 300 };
+        let t = Transcriber::new(to(Api::Custom, &format!("{url}/v1")), Key::fake("k")).unwrap().by(Some(own));
+        assert!(t.along(&d.ledger).is_none(), "it writes nothing down before all of it is there");
+        assert_eq!(t.write_down(&speech(1.0), &d.ledger, &d.log).await.unwrap(), "打开记事本。");
+        // whatever is longer goes in shorter pieces than to a service that is known
+        t.write_down(&speech(70.0), &d.ledger, &d.log).await.unwrap();
+        let asked = asked.lock().unwrap();
+        assert!(asked.len() == 3 && asked.iter().all(|a| a.path == "/v1/chat/completions" && a.body["model"] == "m1"), "{}", asked.len());
+        assert!(asked[0].body["messages"].to_string().contains("input_audio"));
+    }
+
+    #[tokio::test]
     async fn deepseek_gets_only_the_recording() {
         let d = desk("deepseek");
         let (url, mut got) = stand_in(|_, _| (200, r#"{"request_id":"1","text":" 打开记事本。 ","duration_ms":1000}"#.into())).await;

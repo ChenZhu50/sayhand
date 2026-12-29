@@ -367,6 +367,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_line_that_is_good_for_one_sentence() {
+        let (url, mut got) = pretend(|_| None).await;
+        let mut d = desk("once", &url);
+        let line = Open { way: Way::AliLine, address: url.replacen("http", "ws", 1), model: "asr-rt".into() };
+        d.along = Along::over(line, json!({}), 3.6, Key::fake("secret-key"), d.ledger.clone());
+        assert!(d.say(vec![speech(0.5), speech(0.5)]).await.unwrap().text.starts_with("字"));
+        let second = d.say(vec![speech(1.0)]).await.unwrap();
+        assert!(second.text.ends_with('。'));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let all: Vec<Value> = std::iter::from_fn(|| got.try_recv().ok()).collect();
+        let sentences: Vec<u64> = all.iter().filter_map(|e| e["sentence"].as_u64()).collect();
+        assert!(sentences.len() == 2 && sentences.iter().all(|n| (15_900..=16_000).contains(n)), "a second is 16000 samples there: {all:?}");
+        assert_eq!(all.iter().filter_map(|e| e["connection"].as_u64()).collect::<Vec<_>>(), [0, 1, 2], "each has its own, made ahead of time");
+        assert!((d.ledger.spent().0 - 0.002).abs() < 1e-9, "{}", d.ledger.spent().0);
+    }
+
+    #[tokio::test]
     async fn a_lost_connection_costs_no_words() {
         // the first one breaks off after a sentence, the second in the middle of one
         let (url, mut got) = pretend(|n| (n == 0).then_some(1)).await;

@@ -3,7 +3,6 @@
 
 mod accounts;
 mod action;
-#[allow(dead_code)] // not asked for by anybody yet
 mod afterwards;
 mod agent;
 mod annotate;

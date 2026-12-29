@@ -7,7 +7,7 @@ use crate::voice::{self, tests::noise};
 fn open(name: &str) -> Rig {
     let mut r = rig(name);
     r.a.hearing = Hearing::Open(Arc::new(Transcriber::new(service::to(Api::DeepSeek, "http://127.0.0.1:9/"), Key::fake("k")).unwrap()));
-    r.a.cfg.provider.ahead = true;
+    (r.a.cfg.provider.api, r.a.cfg.provider.ahead) = (Api::DeepSeek, true);
     // it has been listening for a while
     r.a.deaf_until -= Duration::from_secs(60);
     r
@@ -158,6 +158,115 @@ async fn nobody_has_paused_while_somebody_speaks() {
     r.verdict(0.99, false);
     later_on(&mut r, 3000);
     assert_eq!(r.asked_now(), [("ahead", false)]);
+}
+
+/// The same with another model at work: with a ChatGPT plan, or one that the user has brought along.
+fn open_for(name: &str, api: Api) -> Rig {
+    let mut r = open(name);
+    (r.a.cfg.provider.api, r.a.cfg.provider.ahead) = (api, false);
+    r
+}
+
+#[tokio::test]
+async fn with_another_model_at_work_what_was_said_was_said_to_us() {
+    for (name, api) in [("open-plan", Api::OpenAi), ("open-own", Api::Custom)] {
+        let mut r = open_for(name, api);
+        r.said("点一下这个按钮。", 900, false);
+        assert_eq!(r.asked_now(), [("speech", false)], "{name}: at once, and nobody is asked whether it was meant for us");
+        let id = r.flight();
+        r.reply(id, CLICK);
+        assert_eq!(r.presses(), ["click(100, 100)"]);
+        assert!(!r.written().contains("\"meant\"") && r.written().contains("\"decision\""));
+        // it is not a request at all: that is for the model to say, and then nothing has happened
+        let mut r = open_for(&format!("{name}-talk"), api);
+        r.said("晚上吃什么。", 900, false);
+        r.wait_answer(WaitFor::User);
+        r.a.on_tick();
+        assert!(r.presses().is_empty() && r.a.bar().is_none_or(|b| b.text == "聆听中"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_plan_comes_first_where_one_is_needed() {
+    let hard = |r: &mut Rig, hard| {
+        let (task, steps) = (r.a.task.id, r.a.task.steps.len());
+        r.a.on(Ev::Weighed(Weighed { task, steps, ms: 300, hard }));
+    };
+    let thinks = |r: &Rig| r.a.flights.values().filter(|f| !f.quick && !f.used).map(|f| (f.think, f.ahead.is_some())).collect::<Vec<_>>();
+    const LONG: &str = "查一下明天去上海的高铁，挑最便宜的那班。";
+    // with DeepSeek it is not even known yet whether it was meant for us
+    let mut r = open("open-plan-first");
+    r.said(LONG, 900, false);
+    assert_eq!((thinks(&r), r.a.task.weighed), (vec![(false, true)], LONG.len()));
+    hard(&mut r, Ok(true));
+    assert_eq!(thinks(&r), [(true, true)]);
+    assert!(r.a.notes("speech", true, false).contains("先把整条路想一遍"));
+    r.verdict(0.99, true);
+    assert_eq!(thinks(&r), [(true, false)]);
+    // the first step is on its way already: then the next one is thought about
+    let mut r = open_for("open-plan-late", Api::Custom);
+    r.said(LONG, 900, false);
+    let id = r.flight();
+    r.reply(id, CLICK);
+    hard(&mut r, Ok(true));
+    assert_eq!(r.presses(), ["click(100, 100)"]);
+    r.done(true);
+    r.a.ask("next step");
+    assert_eq!(thinks(&r), [(true, false)]);
+    // it needs none, or nobody knows: nothing changes
+    for (n, no) in [Ok(false), Err("too late".into())].into_iter().enumerate() {
+        let mut r = open_for(&format!("open-no-plan-{n}"), Api::OpenAi);
+        r.said(LONG, 900, false);
+        let id = r.flight();
+        hard(&mut r, no);
+        assert!(thinks(&r) == [(false, false)] && r.flight() == id);
+    }
+    // a short one is not even asked about, nor is one that is not complete
+    let mut r = open_for("open-plan-short", Api::Custom);
+    r.said("点一下这个按钮。", 900, false);
+    assert_eq!(r.a.task.weighed, 0);
+    let mut r = open_for("open-plan-more", Api::Custom);
+    r.said(LONG, 900, true);
+    assert_eq!(r.a.task.weighed, 0);
+}
+
+#[tokio::test]
+async fn with_another_model_at_work_it_stands_by_as_well() {
+    let mut r = open_for("open-standby", Api::Custom);
+    r.said("点一下这个按钮。", 900, false);
+    let id = r.flight();
+    r.reply(id, CLICK);
+    assert_eq!(r.presses(), ["click(100, 100)"]);
+    r.done(true);
+    r.a.drop_flights(|_| true);
+    (r.a.look, r.a.dirty) = (None, false);
+    r.a.ask("look");
+    let id = r.flight();
+    r.answers(id, vec![Action::Done]);
+    assert!(r.a.task.finished.is_some() && r.a.stands_by() && r.a.open());
+    let task = r.a.task.id;
+    r.a.task.last_heard -= Duration::from_secs(3);
+    r.said("再点一下旁边那个。", 900, false);
+    assert!(!r.asked_now().is_empty() && r.a.task.id == task, "it goes on with the same task");
+    assert!(r.a.notes("silence", false, false).contains("秒前就办完了"), "{}", r.a.notes("silence", false, false));
+    let id = r.flight();
+    r.reply(id, Action::Click { x: 300, y: 100 });
+    assert_eq!(r.presses(), ["click(300, 100)"]);
+    assert!(r.a.task.finished.is_none(), "and it is at work again");
+}
+
+#[tokio::test]
+async fn with_another_model_at_work_a_yes_waits_for_the_end_of_the_sentence_too() {
+    let mut r = open_for("open-own-yes", Api::Custom);
+    r.said("发出去。", 900, false);
+    let id = r.flight();
+    r.reply(id, Action::AskConfirm { what: "发送这条消息".into() });
+    r.a.task.last_heard -= Duration::from_secs(3);
+    r.said("确认", 900, true);
+    assert!(r.a.confirm.is_some(), "there is more to come");
+    r.said("一下收件人。", 900, false);
+    assert!(r.a.confirm.is_none() && !r.log().contains(CONFIRMED), "{}", r.log());
+    assert!(r.asked_now().iter().any(|q| q.0 == "speech"), "something else was wanted: {:?}", r.asked_now());
 }
 
 #[tokio::test]

@@ -1266,3 +1266,6 @@ async fn with_a_key_nothing_changes_when_tasks_decide_who_listens() {
     };
     assert_eq!(run("key-off", false), run("key-on", true));
 }
+
+#[path = "own_service_tests.rs"]
+mod own_service_tests;
