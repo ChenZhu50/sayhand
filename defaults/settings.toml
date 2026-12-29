@@ -47,13 +47,17 @@ key_env = "DEEPSEEK_API_KEY"
 # by = "openai"                    # openai | deepseek | custom, see [transcribe.custom] | none: typing only. Without this line: the maker of the model, or whoever there is a key for
 always = false                     # false: the microphone is open only while you hold a key ([hotkeys] talk). true: just talk. With openai a speech model listens all the time, USD 0.05 per minute; with the others the microphone stays open and nothing is sent while nobody speaks
 
-# Your own service, as entered in the settings window. Its key is kept there, or in the variable named by key_env.
-# [provider.custom]
+# Your own services, as entered in the settings window: as many as you like. Each key is kept there, or in the variable named by key_env, and goes to its own address only.
+# [service.example]                # letters, digits and _
+# name = "Example"
 # url = "https://example.com/v1"
-# model = "name"
-# [transcribe.custom]              # the same for speech
-# url = "https://example.com/v1"
-# model = "name"
+# key_env = "SAYHAND_KEY_EXAMPLE"
+# model = "name"                   # the one that does the work
+# speech_model = "name"            # the one that writes down what you say
+# [provider.custom]                # with [model] provider = "custom"
+# service = "example"              # which of them does the work
+# [transcribe.custom]              # with [hear] by = "custom"
+# service = "example"              # which of them hears you
 
 # Custom provider: any name, unset keys come from `api`. Its prompts are created in prompts/<name>/.
 # [provider.cheap]

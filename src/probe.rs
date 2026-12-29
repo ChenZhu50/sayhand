@@ -5,6 +5,7 @@
 //! All of that is seen from a few real questions with a picture made for it, like those it will get later. Nothing of the user's screen is in
 //! them. What came of it is kept beside the address, so this is done once and again only when the address or the model changes.
 use crate::auth::Auth;
+use crate::crops::TRIED;
 use crate::key::Safe;
 use crate::ui::t;
 use crate::wire::{self, Answering, BadAddress, Depth, Extra, Format, Manner, Service as Working};
@@ -27,9 +28,10 @@ const LINE: Duration = Duration::from_secs(20);
 /// Whatever happens, it is not asked more often than this.
 const MOST: u32 = 24;
 
-/// The size of the picture, about the one it will get to see later.
+/// The size of the picture, which nobody makes smaller. The second time it is larger, `crops::TRIED`: small things are hit more often on such
+/// a one, if it arrives as it is. Tried with DeepSeek on the buttons of a calculator: 32 of 35 instead of 19 on one of 1449x815.
 const SIZE: (u32, u32) = (1067, 600);
-/// Half the side of a block.
+/// Half the side of a block. All of this on the smaller picture.
 const HALF: i32 = 26;
 /// The blocks on it: what color they have, how it looks in blue, green and red, and where the middle is. Somebody who cannot see them would
 /// guess at red, green and blue. In pixels and in thousandths the places lie far apart.
@@ -45,6 +47,9 @@ pub struct Found {
     pub places: Places,
     /// It has hit all of the blocks.
     pub aims: bool,
+    /// On the large picture as well: nobody has made that one smaller.
+    #[serde(default)]
+    pub large: bool,
     /// It thinks before it answers, whatever it is told.
     pub thinks: bool,
     /// A line can be left open, on which it remembers what was said.
@@ -55,7 +60,7 @@ pub struct Found {
 
 impl Found {
     pub fn service(&self) -> Working {
-        Working::new(&self.address, self.manner.clone(), self.places, self.thinks, self.ms)
+        Working::new(&self.address, self.manner.clone(), (self.places, self.large), self.thinks, self.ms)
     }
 
     /// What came of it, for whoever has asked for it.
@@ -232,6 +237,8 @@ enum Fail {
 
 /// An answer to the question with the blocks.
 struct Seen {
+    /// The size of the picture that it is about.
+    size: (u32, u32),
     /// Color and place, in its own numbers.
     steps: Vec<(String, (f64, f64))>,
     /// Id of the call, if there was one.
@@ -254,8 +261,8 @@ impl Seen {
         let off = |p: Places| -> Option<f64> {
             let far = BLOCKS.iter().filter_map(|b| {
                 let s = self.steps.iter().find(|s| s.0 == b.0)?;
-                let (x, y) = p.pixel(s.1, SIZE);
-                Some((x - b.2.0 as f64).abs().max((y - b.2.1 as f64).abs()))
+                let ((x, y), (across, down)) = (p.pixel(s.1, self.size), larger(self.size));
+                Some((x / across - b.2.0 as f64).abs().max((y / down - b.2.1 as f64).abs()))
             });
             far.fold(None, |most, d| Some(most.map_or(d, |m: f64| m.max(d))))
         };
@@ -278,12 +285,18 @@ enum With {
     NoTools,
 }
 
+/// So many times as large as the smaller picture, across and down.
+fn larger(size: (u32, u32)) -> (f64, f64) {
+    (size.0 as f64 / SIZE.0 as f64, size.1 as f64 / SIZE.1 as f64)
+}
+
 /// A desktop with a window, and three blocks in it.
-fn picture() -> Result<Vec<u8>> {
-    let (w, h) = SIZE;
+fn picture(size: (u32, u32)) -> Result<String> {
+    let ((w, h), (across, down)) = (size, larger(size));
     let mut px = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
+    for y in 0..h {
+        for x in 0..w {
+            let (x, y) = ((x as f64 / across).round() as i32, (y as f64 / down).round() as i32);
             let block = BLOCKS.iter().find(|b| (x - b.2.0).abs() <= HALF && (y - b.2.1).abs() <= HALF);
             let window = (40..1027).contains(&x) && (30..570).contains(&y);
             let [b, g, r] = match block {
@@ -295,7 +308,8 @@ fn picture() -> Result<Vec<u8>> {
             px.extend([b, g, r, 255]);
         }
     }
-    crate::frame::encode(&px, SIZE, 85)
+    let jpeg = crate::frame::encode(&px, size, 85)?;
+    Ok(format!("data:image/jpeg;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg)))
 }
 
 /// The function, made like the one it will have to call later: a list of steps of several kinds.
@@ -340,16 +354,16 @@ struct Service<'a> {
     /// None: it wants no key, such as one on this computer.
     auth: Option<&'a Auth>,
     model: &'a str,
-    picture: String,
+    /// The smaller and the larger one.
+    pictures: [String; 2],
     asked: AtomicU32,
 }
 
 /// How to work with the service at this address. `on` is told what is being done.
 pub async fn probe(http: &reqwest::Client, written: &str, model: &str, auth: Option<&Auth>, on: impl Fn(Stage)) -> Result<Found, Refusal> {
     let addresses = wire::addresses(written).map_err(Refusal::Address)?;
-    let jpeg = picture().map_err(|e| Refusal::Other(format!("{e:#}")))?;
-    let picture = format!("data:image/jpeg;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg));
-    let s = Service { http, auth, model: model.trim(), picture, asked: AtomicU32::new(0) };
+    let picture = |size| picture(size).map_err(|e| Refusal::Other(format!("{e:#}")));
+    let s = Service { http, auth, model: model.trim(), pictures: [picture(SIZE)?, picture(TRIED)?], asked: AtomicU32::new(0) };
     on(Stage::Reaching);
     let mut worst = Refusal::NotAnApi;
     for (format, address) in addresses {
@@ -409,7 +423,7 @@ impl Service<'_> {
     fn body(&self, with: With) -> Value {
         let mut parts = vec![json!({"type": "input_text", "text": TASK})];
         if with != With::NoPicture {
-            parts.extend(self.screen());
+            parts.extend(self.screen(SIZE));
         }
         // "none": it matters only once it is known how to say it
         let mut b = json!({"model": self.model, "stream": true, "reasoning": {"effort": "none"}, "instructions": RULES, "input": [{"role": "user", "content": parts}]});
@@ -420,8 +434,9 @@ impl Service<'_> {
     }
 
     /// As it is at work, too: whoever is not told the size may count in numbers of its own.
-    fn screen(&self) -> [Value; 2] {
-        [json!({"type": "input_text", "text": format!("Screen now, {}x{} pixels:", SIZE.0, SIZE.1)}), json!({"type": "input_image", "image_url": self.picture, "detail": "original"})]
+    fn screen(&self, size: (u32, u32)) -> [Value; 2] {
+        let picture = &self.pictures[(size != SIZE) as usize];
+        [json!({"type": "input_text", "text": format!("Screen now, {}x{} pixels:", size.0, size.1)}), json!({"type": "input_image", "image_url": picture, "detail": "original"})]
     }
 
     fn redact(&self, s: &str) -> String {
@@ -482,7 +497,7 @@ impl Service<'_> {
             }
         }
         let calls = calls.iter().filter_map(|c| c["call_id"].as_str()).map(String::from).collect();
-        Seen { steps, calls, kept: r["kept"].clone(), thought, ms: t0.elapsed().as_millis() as u64 }
+        Seen { size: SIZE, steps, calls, kept: r["kept"].clone(), thought, ms: t0.elapsed().as_millis() as u64 }
     }
 
     /// Ask until it is known how. `body`: as the Responses API has it; what was said before is in `said`, in the words of the service.
@@ -556,11 +571,12 @@ impl Service<'_> {
         }
         on(Stage::GoingOn);
         let next = self.go_on(address, &mut m, &seen).await?;
-        // the better one of two shows what it can do
-        let aims = [&seen, &next].into_iter().filter_map(Seen::aim).max_by_key(|a| a.1);
+        // the better one of two shows what it can do; if they are the same, the first, whose picture nobody has made smaller
+        let aims = [&next, &seen].into_iter().filter_map(Seen::aim).max_by_key(|a| a.1);
         let (places, aims) = aims.unwrap_or_default();
+        let large = next.size == TRIED && next.aim().is_some_and(|a| a.1);
         let thinks = next.thought.is_some();
-        Ok(Found { address: address.into(), manner: m, places, aims, thinks, line: false, ms: next.ms })
+        Ok(Found { address: address.into(), manner: m, places, aims, large, thinks, line: false, ms: next.ms })
     }
 
     /// It has not thought about so easy a question. About a harder one it might, so it is told not to, if it listens to any of the words.
@@ -610,26 +626,28 @@ impl Service<'_> {
         best
     }
 
-    /// The same once more, as the second question of a conversation: with its first answer, and with what became of its calls.
+    /// The same once more, as the second question of a conversation: with its first answer, and with what became of its calls. The picture is
+    /// larger now, unless it does not take that one.
     async fn go_on(&self, address: &str, m: &mut Manner, first: &Seen) -> Result<Seen, Refusal> {
         let body = self.body(With::All);
-        let mut again = true;
+        let (mut again, mut size) = (true, TRIED);
         loop {
             let mut whole = m.whole(&body);
             let results = first.calls.iter().map(|id| json!({"type": "function_call_output", "call_id": id, "output": "done"}));
-            let [size, picture] = self.screen();
-            let new: Value = results.chain([json!({"role": "user", "content": [{"type": "input_text", "text": AGAIN}, size, picture]})]).collect();
+            let [words, picture] = self.screen(size);
+            let new: Value = results.chain([json!({"role": "user", "content": [{"type": "input_text", "text": AGAIN}, words, picture]})]).collect();
             let all = whole[m.format.field()].as_array_mut().expect("a list of ours");
             all.extend(m.kept(&first.kept));
             all.extend(m.said(&new));
             match self.ask(address, m, &whole).await {
-                Ok(s) if s.good() || !std::mem::take(&mut again) => return if s.good() { Ok(s) } else { Err(Refusal::NoHands) },
-                Ok(_) => {}
-                Err(Fail::Status(400 | 422, text)) => match m.yielding(&text) {
-                    Some(next) => *m = next,
-                    None => return Err(Refusal::Other(text)),
-                },
-                Err(Fail::Status(..) | Fail::Broken(_)) if std::mem::take(&mut again) => tokio::time::sleep(Duration::from_secs(1)).await,
+                Ok(s) if s.good() => return Ok(Seen { size, ..s }),
+                Ok(_) if std::mem::take(&mut again) => {}
+                // if it does not say what it minds, it may be the size
+                Err(Fail::Status(400 | 422, text)) if let Some(next) = if size == SIZE { m.yielding(&text) } else { m.minding(&text) } => *m = next,
+                Err(Fail::Status(s, _)) if (s >= 500 || s == 429) && std::mem::take(&mut again) => tokio::time::sleep(Duration::from_secs(1)).await,
+                Err(Fail::Broken(_)) if std::mem::take(&mut again) => tokio::time::sleep(Duration::from_secs(1)).await,
+                Ok(_) | Err(Fail::Status(..) | Fail::Broken(_)) if size != SIZE => size = SIZE,
+                Ok(_) => return Err(Refusal::NoHands),
                 Err(Fail::Status(s, text)) => return Err(meaning(s, &text).unwrap_or(Refusal::Other(text))),
                 Err(Fail::Broken(e)) => return Err(Refusal::Other(e)),
                 Err(Fail::Away) => return Err(Refusal::Unreachable),

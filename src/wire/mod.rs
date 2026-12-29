@@ -379,6 +379,8 @@ impl Places {
 pub struct Service {
     pub address: String,
     pub places: Places,
+    /// A picture of the size `crops::TRIED` arrives as it was sent.
+    pub large: bool,
     /// It thinks before every answer, whatever it is told.
     pub thinks: bool,
     /// So many milliseconds an answer took when it was tried.
@@ -387,8 +389,8 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn new(address: &str, manner: Manner, places: Places, thinks: bool, ms: u64) -> Self {
-        Self { address: address.into(), places, thinks, ms, manner: Mutex::new(manner) }
+    pub fn new(address: &str, manner: Manner, (places, large): (Places, bool), thinks: bool, ms: u64) -> Self {
+        Self { address: address.into(), places, large, thinks, ms, manner: Mutex::new(manner) }
     }
 
     pub fn manner(&self) -> Manner {

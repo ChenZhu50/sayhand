@@ -9,7 +9,7 @@ use crate::ledger::{Hold, token_cost};
 use crate::memory::{self, Change};
 use crate::conversation::{Answer, Line, ONCE, as_sent, post};
 use crate::prompts::{Case, Prompts};
-use crate::crops::{self, Strip, View, Whole};
+use crate::crops::{self, Limit, Strip, View, Whole};
 use crate::wire::{Answering, GRID, Places, Service, written};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -404,7 +404,7 @@ impl Vision {
             _ if small => f.size_in(self.provider.small_height),
             Api::OpenAi => f.size_in(FULL),
             Api::DeepSeek => crops::kept(f.w, f.h, 1.0),
-            Api::Custom => crops::for_anybody(f.w, f.h, 1.0),
+            Api::Custom => self.limit().size(f.w, f.h, 1.0),
         }
     }
 
@@ -414,8 +414,12 @@ impl Vision {
     }
 
     /// Pictures have to be small enough for a service of which nothing is known. Those that count in thousandths do not mind.
-    pub fn for_anybody(&self) -> bool {
-        self.provider.api == Api::Custom && self.places() == Places::Pixels
+    pub fn limit(&self) -> Limit {
+        match self.service() {
+            Some(s) if s.places == Places::Pixels && s.large => Limit::Tried,
+            _ if self.provider.api == Api::Custom && self.places() == Places::Pixels => Limit::Anybody,
+            _ => Limit::Known,
+        }
     }
 
     fn places(&self) -> Places {
@@ -789,7 +793,7 @@ impl Vision {
         let whole = a.size;
         // what counts in thousandths does not care how large the picture is
         let encoded_in = frame.as_ref().filter(|_| self.places() == Places::Thousandths).map_or(whole, |f| crops::kept(f.w, f.h, 1.0));
-        let twice = frame.clone().filter(|_| self.provider.second_look).map(|f| (Whole { screen: (f.w, f.h), sent: whole, scale: a.scale, anybody: self.for_anybody() }, f));
+        let twice = frame.clone().filter(|_| self.provider.second_look).map(|f| (Whole { screen: (f.w, f.h), sent: whole, scale: a.scale, limit: self.limit() }, f));
         let see = tokio::task::spawn_blocking(move || {
             let mut see = Pictures { back: back.iter().map(|(id, jpeg)| (*id, url(jpeg))).collect(), ..Pictures::default() };
             if let Some(f) = frame {

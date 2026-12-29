@@ -90,9 +90,16 @@ Who writes down what the user says. It has nothing to do with who does the work:
 - `by`: `"openai"`, `"deepseek"`, `"custom"`, or `"none"` for typing only. Each needs a key; a ChatGPT plan does not include speech. Without this line it is the maker of the model, or whoever there is a key for.
 - `always` (false): false: the microphone is open only while a key is held. true: just talk. With `openai` a speech model listens all the time, USD 0.05 per minute; with the others nothing is sent while nobody speaks.
 
-### Your own service
+### Your own services
 
-The settings window writes it: `url` and `model` in `[provider.custom]` for the one that works, and in `[transcribe.custom]` for the one that writes down speech. Then `[model] provider = "custom"` or `[hear] by = "custom"`. The keys are not in this file.
+The settings window writes them, one section `[service.<id>]` each, as many as you like. The id consists of letters, digits and `_` and stays the same when you rename the service.
+
+- `name`: what the settings window shows.
+- `url`: the address of the service.
+- `key_env`: the name of its key, `SAYHAND_KEY_<ID>` if nothing is written. The key itself is not in this file: enter it in the settings window, or set an environment variable or a line in `.env` of this name. A key entered in the window only goes to the address it was entered for. If you change the address here, enter the key again.
+- `model`: its model that does the work. `speech_model`: its model that writes down speech.
+
+Which one is used: `service = "<id>"` in `[provider.custom]` with `[model] provider = "custom"` for the work, and in `[transcribe.custom]` with `[hear] by = "custom"` for speech. It can be the same one or two different ones.
 
 ### More models
 

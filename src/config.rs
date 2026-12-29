@@ -1,5 +1,6 @@
 use crate::key::Key;
 use crate::prompts::{LIVE, read_text};
+use crate::services::{Service, place};
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -108,8 +109,10 @@ pub const OPENAI: &str = "openai";
 /// What listens all the time when OpenAI does it.
 pub const GPT_LIVE: &str = "gpt-live-1.2";
 pub const DEEPSEEK: &str = "deepseek";
-/// A service of the user's own, entered in the settings window. There is one that works and one that hears, and they need not be the same.
+/// One of the services of the user's own, see `services`. The one that works and the one that hears need not be the same.
 pub const CUSTOM: &str = "custom";
+/// What the one that hears is called in the list if it was written down by hand, see `Config::gather`.
+pub const CUSTOM_EAR: &str = "custom_hear";
 /// What the settings say instead of a name if nobody writes down what is said: then there is only typing.
 const NOBODY: &str = "none";
 
@@ -200,7 +203,11 @@ lines!(ProviderLines {
     live: String,
     transcribe: String,
     price: Price,
+    /// Only of the one called "custom": which of the services of the user's own it is.
+    service: String,
 });
+
+lines!(ServiceLines { name: String, url: String, key_env: String, model: String, speech_model: String });
 
 lines!(HearLines {
     /// The name of an ear, or "none". Not there: that of the same maker as the model, or whoever there is a key for.
@@ -316,7 +323,7 @@ pub struct Live {
     pub apps: std::sync::Arc<Vec<String>>,
 }
 
-lines!(TranscribeLines { model: String, streaming_model: String, streaming_delay: String, url: String, key_env: String, languages: Vec<String>, keywords: Vec<String>, usd_per_hour: f64, streaming_usd_per_hour: f64 });
+lines!(TranscribeLines { model: String, streaming_model: String, streaming_delay: String, url: String, key_env: String, languages: Vec<String>, keywords: Vec<String>, usd_per_hour: f64, streaming_usd_per_hour: f64, service: String });
 
 /// Turns speech into text.
 #[derive(Clone, Debug)]
@@ -363,6 +370,8 @@ pub struct Config {
     /// Everything that is written down about providers, by their names.
     #[serde(rename = "provider")]
     providers: BTreeMap<String, ProviderLines>,
+    #[serde(rename = "service")]
+    services: BTreeMap<String, ServiceLines>,
     /// The one that is used.
     #[serde(skip)]
     pub provider: Provider,
@@ -406,9 +415,59 @@ impl Config {
         }
     }
 
-    /// The key in this variable.
+    /// The key in this variable. One that was entered for a service goes to where that was then, and nowhere else.
     pub fn key(&self, name: &str) -> Result<Key> {
+        if let Some(s) = self.services().into_iter().find(|s| s.key_env == name)
+            && let Some(only) = crate::key::Safe::usual().and_then(|safe| safe.only_for(name))
+            && place(&s.url).as_ref() != Some(&only)
+        {
+            bail!("{} 的地址换了，需要重新填写 API Key", s.name);
+        }
         Key::load(name, &self.env_file)
+    }
+
+    /// The services the user has brought along.
+    pub fn services(&self) -> Vec<Service> {
+        let there = self.services.iter().filter(|(_, l)| l.url.as_ref().is_some_and(|u| !u.trim().is_empty()));
+        there
+            .map(|(id, l)| {
+                let s = |x: &Option<String>| x.as_deref().unwrap_or_default().trim().to_string();
+                let key_env = Some(s(&l.key_env)).filter(|k| !k.is_empty()).unwrap_or(Service::key_name(id));
+                Service { id: id.clone(), name: Some(s(&l.name)).filter(|n| !n.is_empty()).unwrap_or(id.clone()), url: s(&l.url), key_env, model: s(&l.model), speech_model: s(&l.speech_model) }
+            })
+            .collect()
+    }
+
+    /// Which of them is chosen for the work, and for speech. That says nothing about whether it is in use: somebody else may do it now.
+    pub fn chosen_services(&self) -> [&str; 2] {
+        let work = self.providers.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(CUSTOM)).and_then(|(_, l)| l.service.as_deref());
+        let hear = self.transcribe.iter().find(|(n, _)| Ear::named(n) == Some(Ear::Custom)).and_then(|(_, l)| l.service.as_deref());
+        [work, hear].map(|s| s.unwrap_or_default().trim())
+    }
+
+    /// An address may also stand beside the model, where there is no list. It becomes one of the list then.
+    fn gather(&mut self) {
+        let is = |s: &Option<String>| s.as_ref().is_some_and(|s| !s.trim().is_empty());
+        let mut found = vec![];
+        for (_, l) in self.providers.iter_mut().filter(|(n, l)| n.trim().eq_ignore_ascii_case(CUSTOM) && l.api.as_deref().is_none_or(|a| a == CUSTOM) && !is(&l.service) && is(&l.url)) {
+            l.service = Some(CUSTOM.into());
+            found.push((CUSTOM, ServiceLines { url: l.url.clone(), model: l.model.clone(), key_env: l.key_env.clone().or(Some("SAYHAND_CUSTOM_KEY".into())), ..ServiceLines::default() }));
+        }
+        for (_, l) in self.transcribe.iter_mut().filter(|(n, l)| Ear::named(n) == Some(Ear::Custom) && !is(&l.service) && is(&l.url)) {
+            l.service = Some(CUSTOM_EAR.into());
+            found.push((CUSTOM_EAR, ServiceLines { url: l.url.clone(), speech_model: l.model.clone(), key_env: l.key_env.clone().or(Some("SAYHAND_HEAR_KEY".into())), ..ServiceLines::default() }));
+        }
+        for (id, l) in found {
+            self.services.entry(id.into()).or_insert(l);
+        }
+    }
+
+    /// The service that is chosen under this heading. None: none is.
+    fn service(&self, section: &str, id: Option<&str>) -> Result<Option<Service>, String> {
+        let Some(id) = id.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
+        let all = self.services();
+        let names = || all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join("、");
+        all.iter().find(|s| s.id == id).cloned().map(Some).ok_or_else(|| format!("[{section}] service = \"{id}\" 未定义，可用：{}", names()))
     }
 
     /// As the program is delivered.
@@ -445,6 +504,7 @@ impl Config {
     /// Find the provider that is wanted, and look whether it all can work.
     fn settle(mut self, auth: Option<AuthMode>) -> Result<Self, String> {
         self.proxy = crate::proxy::parse(&self.app.proxy)?;
+        self.gather();
         self.provider = self.named(&self.model.provider)?;
         self.provider.auth = auth.unwrap_or(self.provider.auth);
         let p = &self.provider;
@@ -502,7 +562,10 @@ impl Config {
                 Some((n, _)) => format!("[provider.{n}] api 应为 {OPENAI}、{DEEPSEEK} 或 {CUSTOM}"),
             });
         };
-        let (base, l) = (Provider::of(api), found.map(|f| f.1.clone()).unwrap_or_default());
+        let (base, mut l) = (Provider::of(api), found.map(|f| f.1.clone()).unwrap_or_default());
+        if let Some(s) = self.service(&format!("provider.{name}"), l.service.as_deref().filter(|_| api == Api::Custom))? {
+            (l.url, l.model, l.key_env) = (Some(s.url), Some(s.model), Some(s.key_env));
+        }
         // somebody may have called theirs "custom" before there was one here
         let own = Api::named(name).is_none_or(|a| a == Api::Custom);
         if own && (name.eq_ignore_ascii_case(LIVE) || name.is_empty() || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '.'])) {
@@ -579,15 +642,17 @@ impl Config {
 
     /// The address and the key are those of the provider from the same maker, unless others are written down.
     pub fn transcriber_of(&self, ear: Ear) -> Result<Transcribe, String> {
-        let l = self.transcribe.iter().find(|(n, _)| Ear::named(n) == Some(ear)).map(|(_, l)| l.clone()).unwrap_or_default();
+        let mut l = self.transcribe.iter().find(|(n, _)| Ear::named(n) == Some(ear)).map(|(_, l)| l.clone()).unwrap_or_default();
+        if let Some(s) = self.service("transcribe.custom", l.service.as_deref().filter(|_| ear == Ear::Custom))? {
+            (l.url, l.model, l.key_env) = (Some(s.url), Some(s.speech_model), Some(s.key_env));
+        }
         let api = match ear {
             Ear::OpenAi => Api::OpenAi,
             Ear::DeepSeek => Api::DeepSeek,
             Ear::Custom => Api::Custom,
         };
         let home = match ear {
-            // not the one that does the work: it has an address and a key of its own
-            Ear::Custom => Provider { key_env: "SAYHAND_HEAR_KEY".into(), ..Provider::of(api) },
+            Ear::Custom => Provider::of(api),
             _ if self.provider.api == api && self.provider.name != CUSTOM => self.provider.clone(),
             _ => self.named(api.name())?,
         };
@@ -632,6 +697,15 @@ impl Config {
         }
         if b.auth == AuthMode::Chatgpt && (b.api != Api::OpenAi || b.url.trim_end_matches('/') != OPENAI_URL) {
             return Err(format!("{section} auth = \"chatgpt\" 只能用于 {OPENAI}，且 url 必须是 {OPENAI_URL}"));
+        }
+        let services = self.services();
+        for (i, s) in services.iter().enumerate() {
+            if !Service::may_be(&s.id) {
+                return Err(format!("[service.{}] 的名称只能由英文字母、数字和下划线组成；显示的名称写在 name 里", s.id));
+            }
+            if let Some(o) = services[..i].iter().find(|o| o.key_env.eq_ignore_ascii_case(&s.key_env) && !o.is_at(&s.url)) {
+                return Err(format!("[service.{}] 和 [service.{}] 地址不同，不能共用 {}", o.id, s.id, s.key_env));
+            }
         }
         for (place, key) in [(section.as_str(), &b.key_env), ("[live]", live.as_ref().map_or(&b.key_env, |l| &l.key_env)), ("[transcribe]", transcriber.as_ref().map_or(&b.key_env, |t| &t.key_env))] {
             if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.starts_with("sk") {
@@ -747,6 +821,11 @@ fn own_lines(text: &str) -> serde_json::Map<String, serde_json::Value> {
     let delivered = entries(include_str!("../defaults/settings.toml"));
     let mut out = serde_json::Map::new();
     for e in entries(text).into_iter().filter(|e| e.on) {
+        // even its name tells where it is
+        if e.path[0] == "service" {
+            out.insert("service".into(), "changed".into());
+            continue;
+        }
         let usual = delivered.iter().find(|d| d.path == e.path);
         if usual.is_some_and(|d| d.on && d.value == e.value) {
             continue;
@@ -807,6 +886,26 @@ pub fn as_they_talk(own: &str, old: &str, new: String) -> Result<String, String>
     Ok(out)
 }
 
+/// The settings without this section. Remarks stay: they may belong to what comes next.
+pub fn without(own: &str, section: &str) -> Result<String, String> {
+    let path: Vec<&str> = section.split('.').collect();
+    let lines: Vec<usize> = entries(own).iter().filter(|e| e.on && e.path.len() == path.len() + 1 && e.path.iter().zip(&path).all(|(a, b)| a == b)).map(|e| e.line).collect();
+    let mut text: Vec<&str> = vec![];
+    for (i, l) in own.lines().enumerate() {
+        if l.split('#').next().unwrap_or("").trim() == format!("[{section}]") {
+            // the empty line before it was put there with it
+            if text.last().is_some_and(|l| l.trim().is_empty()) {
+                text.pop();
+            }
+        } else if !lines.contains(&i) {
+            text.push(l);
+        }
+    }
+    let text = text.join("\n") + "\n";
+    let there = path.iter().try_fold(Value::Table(toml::from_str(&text).map_err(|e| e.to_string())?), |v, k| v.get(k).cloned());
+    if there.is_some() { Err(format!("请在设置文件中删除 [{section}]")) } else { Ok(text) }
+}
+
 /// The settings with another value on one line, everything else as it was. `section`: such as "model" or "provider.openai". `value`: as it is
 /// written in the file.
 pub fn with_line(own: &str, section: &str, key: &str, value: &str) -> Result<String, String> {
@@ -816,8 +915,9 @@ pub fn with_line(own: &str, section: &str, key: &str, value: &str) -> Result<Str
     if let Some(e) = entries(own).iter().find(|e| e.on && e.path == path) {
         let old = &text[e.line];
         // the remark behind it stays, where it was if there is room
-        let remark = old.find(" #").map(|i| old[i + 1..].to_string());
-        let at = old.find(" #").map_or(0, |i| old[..i + 1].chars().count());
+        let behind = old.match_indices(" #").map(|(i, _)| i).find(|i| toml::from_str::<Table>(&old[..*i]).is_ok());
+        let remark = behind.map(|i| old[i + 1..].to_string());
+        let at = behind.map_or(0, |i| old[..i + 1].chars().count());
         text[e.line] = remark.map_or(new.clone(), |r| format!("{new:<w$}{r}", w = at.max(new.len() + 1)));
     } else if let Some(i) = text.iter().position(|l| l.split('#').next().unwrap_or("").trim() == format!("[{section}]")) {
         text.insert(i + 1, new);
@@ -1131,5 +1231,7 @@ mod tests {
         // in a line nobody else has, a text may be anything
         let own = own_lines("[provider.openai]\nnote = \"Zhang\"\n");
         assert_eq!(own["provider.openai.note"], "changed");
+        let own = own_lines("[service.secret_example]\nurl = \"https://secret.example\"\n[provider.custom]\nservice = \"secret_example\"\n");
+        assert_eq!(serde_json::Value::from(own), serde_json::json!({"service": "changed", "provider.custom.service": "changed"}));
     }
 }

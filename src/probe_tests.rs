@@ -4,9 +4,14 @@ use std::sync::{Arc, Mutex};
 
 /// A model that sees the blocks and says where they are. `places`: in its own numbers.
 fn hits(places: Places, off: i32) -> Value {
-    let (w, h) = SIZE;
+    hits_on(SIZE, places, off)
+}
+
+/// The same on a picture of this size.
+fn hits_on(size: (u32, u32), places: Places, off: i32) -> Value {
+    let ((w, h), k) = (SIZE, larger(size));
     let of = |(x, y): (i32, i32)| match places {
-        Places::Pixels => (x + off, y + off),
+        Places::Pixels => (((x + off) as f64 * k.0).round() as i32, ((y + off) as f64 * k.1).round() as i32),
         Places::Thousandths => (((x + off) as f64 * 1000.0 / w as f64).round() as i32, ((y + off) as f64 * 1000.0 / h as f64).round() as i32),
     };
     json!({"steps": BLOCKS.iter().map(|b| { let (x, y) = of(b.2); json!({"do": "click", "color": b.0, "x": x, "y": y}) }).collect::<Vec<_>>()})
@@ -84,7 +89,8 @@ async fn the_language_is_found() {
     // both ways to the other language, then the question, the same without thinking, and one that brings along what was said
     assert_eq!(w.asked.len(), 5);
     let m = w.asked[4].body["messages"].as_array().unwrap();
-    assert!(m[4]["content"][1]["text"] == "Screen now, 1067x600 pixels:", "{}", m[4]);
+    assert!(m[4]["content"][1]["text"] == "Screen now, 1722x966 pixels:", "{}", m[4]);
+    assert_eq!(m[1]["content"][1]["text"], "Screen now, 1067x600 pixels:");
     assert_eq!(m.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "tool", "user"]);
     let a = args.clone();
     let w = tried("", move |q| if q.path.ends_with("/v1/messages") { messages(&a) } else { nothing() }).await;
@@ -106,6 +112,31 @@ async fn the_numbers_are_found() {
     }
     let p = Places::Thousandths.pixel((500.0, 1000.0), (1920, 1080));
     assert_eq!((p, Places::Pixels.pixel((5.0, 6.0), (1920, 1080))), ((960.0, 1080.0), (5.0, 6.0)));
+}
+
+/// The second picture is larger. Does it arrive as it was sent?
+#[tokio::test]
+async fn how_large_a_picture_may_be_is_found() {
+    let is_large = |a: &Asked| a.body.to_string().contains("1722x966");
+    let on = move |size, off| tried("/v1", only_chat(move |a| chat(&if is_large(a) { hits_on(size, Places::Pixels, off) } else { hits(Places::Pixels, 0) }, 0)));
+    let f = on(TRIED, 5).await.found.unwrap();
+    assert_eq!((f.places, f.aims, f.large, f.service().large), (Places::Pixels, true, true, true));
+    // it is made smaller on the way, by as much as Claude's servers do it, and by a little; the smaller picture is hit all the same
+    for size in [(1456, 816), (1568, 880)] {
+        let f = on(size, 0).await.found.unwrap();
+        assert_eq!((f.places, f.aims, f.large), (Places::Pixels, true, false), "{size:?}");
+    }
+    // it does not take one so large, or sees nothing on it
+    let w = tried("/v1", only_chat(move |a| if is_large(a) { no(400, "image exceeds the maximum size") } else { chat(&hits(Places::Pixels, 0), 0) })).await;
+    let f = w.found.unwrap();
+    assert_eq!((f.aims, f.large, w.asked.len(), f.manner.without.len()), (true, false, 5, 0), "nothing else is given up for it");
+    let w = tried("/v1", only_chat(move |a| if is_large(a) { says("我看不到图") } else { chat(&hits(Places::Pixels, 0), 0) })).await;
+    let f = w.found.unwrap();
+    assert_eq!((f.aims, f.large), (true, false));
+    // found before there was such a question
+    let mut old = serde_json::to_value(&f).unwrap();
+    old.as_object_mut().unwrap().remove("large");
+    assert_eq!(serde_json::from_value::<Found>(old).unwrap(), f);
 }
 
 #[tokio::test]
@@ -234,8 +265,8 @@ async fn a_line_that_remembers() {
         })
         .await;
         let (http, auth) = (crate::vision::client().unwrap(), Auth::Key(crate::key::Key::fake("sk-test")));
-        let s = Service { http: &http, auth: Some(&auth), model: "m", picture: String::new(), asked: AtomicU32::new(0) };
-        let f = Found { address: url, manner: Manner::new(Format::Responses), places: Places::Pixels, aims: true, thinks: false, line: false, ms: 1 };
+        let s = Service { http: &http, auth: Some(&auth), model: "m", pictures: Default::default(), asked: AtomicU32::new(0) };
+        let f = Found { address: url, manner: Manner::new(Format::Responses), places: Places::Pixels, aims: true, large: false, thinks: false, line: false, ms: 1 };
         assert_eq!(s.line(&f).await, line);
         let (first, second) = (got.recv().await.unwrap(), got.recv().await.unwrap());
         assert_eq!((&first["type"], &first["store"], &second["previous_response_id"]), (&json!("response.create"), &json!(false), &json!("r1")));
@@ -246,7 +277,7 @@ async fn a_line_that_remembers() {
 fn what_was_found_is_kept_beside_the_keys() {
     let dir = std::env::temp_dir().join(format!("sayhand-found-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let f = |ms| Found { address: "https://x.com/v1/responses".into(), manner: Manner { depth: Depth::Effort, least: "low".into(), without: [Extra::Sealed].into(), ..Manner::new(Format::Chat) }, places: Places::Thousandths, aims: true, thinks: false, line: true, ms };
+    let f = |ms| Found { address: "https://x.com/v1/responses".into(), manner: Manner { depth: Depth::Effort, least: "low".into(), without: [Extra::Sealed].into(), ..Manner::new(Format::Chat) }, places: Places::Thousandths, aims: true, large: false, thinks: false, line: true, ms };
     let of = |url: &str, model: &str| kept_in::<Found>(&dir, "model", url, model);
     assert_eq!(of("https://x.com/v1", "a"), None);
     keep_in(&dir, "model", "https://x.com/v1/", "a", &f(1)).unwrap();

@@ -52,6 +52,32 @@ pub fn for_anybody(w: u32, h: u32, zoom: f64) -> (u32, u32) {
     (side(w, k), side(h, k))
 }
 
+/// A picture of this size has been tried with the service: what a screen of 16:9 is sent in at the most.
+pub const TRIED: (u32, u32) = (1722, 966);
+
+/// How large a picture may be so that nobody makes it smaller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Limit {
+    /// DeepSeek: it is known what becomes of a picture.
+    Known,
+    /// One of the size `TRIED` arrives there as it was sent.
+    Tried,
+    /// It is not known what the service does to large pictures, or it does make them smaller.
+    Anybody,
+}
+
+impl Limit {
+    /// The largest size for something of this shape, at most `zoom` times as large as it is.
+    pub fn size(self, w: u32, h: u32, zoom: f64) -> (u32, u32) {
+        match self {
+            Self::Known => kept(w, h, zoom),
+            // no side longer than the one that was tried
+            Self::Tried => kept(w, h, zoom.min(TRIED.0 as f64 / w.max(h).max(1) as f64)),
+            Self::Anybody => for_anybody(w, h, zoom),
+        }
+    }
+}
+
 /// One more picture that goes along with the whole screen, for this one question.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -91,8 +117,7 @@ pub struct Whole {
     pub sent: (u32, u32),
     /// Display scaling, 1.0 at 100 %.
     pub scale: f64,
-    /// It is not known what the service does to large pictures.
-    pub anybody: bool,
+    pub limit: Limit,
 }
 
 impl Whole {
@@ -103,7 +128,7 @@ impl Whole {
 
     fn view(&self, area: [u32; 4], ring: Option<(i32, i32)>, what: &str) -> View {
         let (w, h) = (area[2] - area[0], area[3] - area[1]);
-        let (size, k) = (if self.anybody { for_anybody(w, h, ZOOM) } else { kept(w, h, ZOOM) }, self.k());
+        let (size, k) = (self.limit.size(w, h, ZOOM), self.k());
         let on = |v: u32, k: f64| (v as f64 * k).round() as i32;
         let (x, y) = (on(area[0], k.0), on(area[1], k.1));
         // whoever counts in thousandths does so on every picture
@@ -277,7 +302,12 @@ mod tests {
             let (a, b) = for_anybody(w, h, 1.0);
             assert!(a.max(b) <= 1568 && a.div_ceil(28) * b.div_ceil(28) <= 1568, "{a}x{b}");
             assert!((a as f64 / b as f64 - w as f64 / h as f64).abs() < 0.02 && (a * b > 1_100_000 || a.max(b) > 1550), "{a}x{b} is smaller than it has to be");
+            let (a, b) = Limit::Tried.size(w, h, 1.0);
+            assert!(a.max(b) <= TRIED.0 && a * b <= TRIED.0 * TRIED.1 && (a.max(b) > 1700 || a * b > 1_600_000), "{w}x{h}: {a}x{b}");
         }
+        assert_eq!((Limit::Tried.size(1920, 1080, 1.0), Limit::Tried.size(2560, 1440, 1.0), Limit::Tried.size(1280, 720, 1.0)), (TRIED, TRIED, kept(1280, 720, 1.0)));
+        // a line of text, enlarged
+        assert_eq!((Limit::Tried.size(1500, 60, ZOOM).0, Limit::Known.size(1500, 60, ZOOM).0), (TRIED.0, 4494));
     }
 
     /// Whoever says in thousandths where something is does so on a part of the screen as well.
@@ -310,7 +340,7 @@ mod tests {
         }
     }
 
-    const DESK: Whole = Whole { screen: (2560, 1440), sent: (1722, 966), scale: 1.0, anybody: false };
+    const DESK: Whole = Whole { screen: (2560, 1440), sent: (1722, 966), scale: 1.0, limit: Limit::Known };
 
     /// Work out the point on the whole picture the way the text tells the model to.
     fn told(v: &View, (u, n): (f64, f64)) -> (f64, f64) {
@@ -344,7 +374,7 @@ mod tests {
     #[test]
     fn a_second_look_finds_the_same_place() {
         for (screen, scale) in [((2560, 1440), 1.0), ((3840, 2160), 1.5), ((1366, 768), 1.0), ((1440, 2560), 1.25)] {
-            let w = Whole { screen, sent: kept(screen.0, screen.1, 1.0), scale, anybody: false };
+            let w = Whole { screen, sent: kept(screen.0, screen.1, 1.0), scale, limit: Limit::Known };
             for at in [(700, 80), (3, 5), (w.sent.0 as i32 - 2, w.sent.1 as i32 - 2)] {
                 let v = w.near(at);
                 let (a, b) = (v.area[2] - v.area[0], v.area[3] - v.area[1]);
@@ -366,9 +396,9 @@ mod tests {
         assert!(v[0].text.contains("left part") && v[1].text.contains("right part") && v[0].text.contains("(0, 0) to"), "{}", v[0].text);
         // they show things much larger than the whole picture does, or they are not sent
         assert!(v[0].size.0 as f64 / v[0].area[2] as f64 > 0.9);
-        let small = Whole { screen: (1366, 768), sent: kept(1366, 768, 1.0), scale: 1.0, anybody: false };
+        let small = Whole { screen: (1366, 768), sent: kept(1366, 768, 1.0), scale: 1.0, limit: Limit::Known };
         assert!(small.halves().is_empty());
-        let upright = Whole { screen: (1440, 2560), sent: kept(1440, 2560, 1.0), scale: 1.0, anybody: false };
+        let upright = Whole { screen: (1440, 2560), sent: kept(1440, 2560, 1.0), scale: 1.0, limit: Limit::Known };
         assert!(upright.halves()[0].text.contains("upper part"));
     }
 

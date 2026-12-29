@@ -1,9 +1,10 @@
 //! What the settings window shows and changes: whose hand works and whose ear listens, the accounts behind them, and how the user is heard.
 //! Everything else is in the settings file. Keys are kept apart from it, see `key::Safe`, and so is what is known about the user, see `memory`.
-use crate::config::{Api, AuthMode, CUSTOM, Config, DEEPSEEK, Ear, FAST, Lang, OPENAI, Provider, STANDARD, Speed, with_line};
+use crate::config::{Api, AuthMode, CUSTOM, CUSTOM_EAR, Config, DEEPSEEK, Ear, FAST, Lang, OPENAI, Provider, STANDARD, Speed, with_line, without};
 use crate::key::{Key, Safe};
 use crate::memory::{self, Memory};
 use crate::prompts::{Home, read_text, write_text};
+use crate::services::{self, Service};
 use crate::trouble::Trouble;
 use crate::ui::t;
 use crate::{chatgpt, keys};
@@ -30,9 +31,20 @@ impl Side {
         if self == Self::Work { "work" } else { "hear" }
     }
 
-    /// Where the user's own service of this kind stands in the settings.
+    /// Where it stands in the settings which of the user's own services is chosen.
     fn section(self) -> &'static str {
         if self == Self::Work { "provider.custom" } else { "transcribe.custom" }
+    }
+
+    /// The model of this service that does it.
+    fn model(self, s: &Service) -> &str {
+        if self == Self::Work { &s.model } else { &s.speech_model }
+    }
+
+    /// Speech may also go over a line that stays open.
+    fn takes(self, url: &str) -> bool {
+        let ways: &[&str] = if self == Self::Hear { &["https://", "http://", "wss://"] } else { &["https://", "http://"] };
+        ways.iter().any(|w| url.starts_with(w)) && !services::host(url).is_empty()
     }
 }
 
@@ -44,7 +56,7 @@ pub enum Who {
     Plan,
     /// A key for OpenAI's API.
     Api,
-    /// A service of the user's own: one that works, and another one that hears.
+    /// One of the services of the user's own, see `services`.
     Custom,
 }
 
@@ -95,18 +107,23 @@ struct Has {
     deepseek: bool,
     plan: bool,
     api: bool,
-    /// The user's own service that works. Whether it wants a key is its own business.
+    /// A service of the user's own that works. Whether it wants a key is its own business.
     hand: bool,
-    /// Who could hear: OpenAI, DeepSeek, and the user's own service for that.
+    /// Who could hear: OpenAI, DeepSeek, and a service of the user's own.
     ears: [bool; 3],
 }
 
 impl Has {
     fn of(cfg: &Config) -> Self {
+        Self::but(cfg, "")
+    }
+
+    /// Without this one of the user's own services.
+    fn but(cfg: &Config, gone: &str) -> Self {
         let key = |api: &str| cfg.named(api).is_ok_and(|p| cfg.key(&p.key_env).is_ok());
         // it may have been given a key of its own
         let speech = |e: Ear| cfg.transcriber_of(e).is_ok_and(|x| cfg.key(&x.key_env).is_ok());
-        Self { deepseek: key(DEEPSEEK), plan: chatgpt::signed_in(), api: key(OPENAI), hand: Own::of(cfg, Side::Work).is_some(), ears: [speech(Ear::OpenAi), speech(Ear::DeepSeek), Own::of(cfg, Side::Hear).is_some()] }
+        Self { deepseek: key(DEEPSEEK), plan: chatgpt::signed_in(), api: key(OPENAI), hand: own(cfg, Side::Work, gone).is_some(), ears: [speech(Ear::OpenAi), speech(Ear::DeepSeek), own(cfg, Side::Hear, gone).is_some()] }
     }
 
     fn has(&self, side: Side, who: Who) -> bool {
@@ -120,45 +137,22 @@ impl Has {
         }
     }
 
-    /// Who can do it, now that this account is gone. The most similar one first.
-    fn instead(&self, side: Side, gone: Who) -> Option<Who> {
-        let order = match gone {
-            Who::Plan => [Who::Api, Who::DeepSeek, Who::Custom],
-            Who::Api => [Who::Plan, Who::DeepSeek, Who::Custom],
-            Who::DeepSeek => [Who::Plan, Who::Api, Who::Custom],
-            Who::Custom => [Who::Plan, Who::Api, Who::DeepSeek],
-        };
-        order.into_iter().find(|w| self.has(side, *w))
+    /// Who can do it, now that somebody else is gone.
+    fn next(&self, side: Side) -> Option<Who> {
+        [Who::Plan, Who::Api, Who::DeepSeek, Who::Custom].into_iter().find(|w| self.has(side, *w))
     }
 }
 
-/// A service of the user's own.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Own {
-    pub url: String,
-    pub model: String,
-    /// The name its key is kept under, if it has one.
-    pub key_env: String,
+/// The service of the user's own that this side can rely on: the chosen one, otherwise the first that has a model for it. `gone`: not this one.
+fn own(cfg: &Config, side: Side, gone: &str) -> Option<Service> {
+    let mut all = cfg.services();
+    all.retain(|s| s.id != gone && !side.model(s).is_empty() && side.takes(&s.url));
+    let at = all.iter().position(|s| s.id == chosen_service(cfg, side)).unwrap_or(0);
+    (at < all.len()).then(|| all.swap_remove(at))
 }
 
-impl Own {
-    fn of(cfg: &Config, side: Side) -> Option<Self> {
-        let own = match side {
-            Side::Work => cfg.named(CUSTOM).ok().map(|p| Self { url: p.url, model: p.model, key_env: p.key_env }),
-            Side::Hear => cfg.transcriber_of(Ear::Custom).ok().map(|t| Self { url: t.url, model: t.model, key_env: t.key_env }),
-        };
-        own.filter(|o| !o.url.trim().is_empty() && !o.model.trim().is_empty())
-    }
-
-    /// Both addresses lead to the same place. A key may go nowhere else.
-    fn same_place(&self, url: &str) -> bool {
-        let at = |u: &str| reqwest::Url::parse(u.trim()).ok().map(|u| u.origin());
-        at(url).is_some_and(|o| o.is_tuple() && at(&self.url) == Some(o))
-    }
-
-    fn host(&self) -> String {
-        reqwest::Url::parse(self.url.trim()).ok().and_then(|u| Some(u.host_str()?.to_string() + &u.port().map_or(String::new(), |p| format!(":{p}")))).unwrap_or_default()
-    }
+fn chosen_service(cfg: &Config, side: Side) -> &str {
+    cfg.chosen_services()[side as usize]
 }
 
 /// The account this provider needs. One the user has named needs its own key.
@@ -220,31 +214,65 @@ fn hear_with(who: Option<Who>) -> Lines {
     vec![("hear".into(), "by", text(who.and_then(Who::ear).map_or("none", Ear::name)))]
 }
 
-fn entered(side: Side, url: &str, model: &str) -> Lines {
-    vec![(side.section().into(), "url", text(url)), (side.section().into(), "model", text(model))]
+/// Everything that is written down about this service.
+fn listed(s: &Service) -> Lines {
+    let lines = [("name", &s.name), ("url", &s.url), ("key_env", &s.key_env), ("model", &s.model), ("speech_model", &s.speech_model)];
+    // a new line goes to the top of its section
+    lines.into_iter().rev().map(|(key, v)| (format!("service.{}", s.id), key, text(v))).collect()
+}
+
+/// `id`: which of the services of the user's own, if it is one.
+fn put_on(side: Side, who: Option<Who>, id: &str) -> Lines {
+    let mut l = if who == Some(Who::Custom) { vec![(side.section().into(), "service", text(id))] } else { vec![] };
+    l.extend(match (side, who) {
+        (Side::Work, Some(w)) => use_it(w),
+        (Side::Work, None) => vec![],
+        (Side::Hear, w) => hear_with(w),
+    });
+    l
 }
 
 /// Use this account from now on. `before`: which ones there were until now. If nobody has heard the user yet and this one can, it does that,
 /// too: the same key is good for both.
-fn begun(cfg: &Config, side: Side, who: Who, before: Has) -> Lines {
-    match side {
-        Side::Hear => hear_with(Some(who)),
-        Side::Work if ear(cfg, before).is_none() && matches!(who, Who::DeepSeek | Who::Api) => [use_it(who), hear_with(Some(who))].concat(),
-        Side::Work => [use_it(who), stays(cfg, before)].concat(),
+fn begun(cfg: &Config, side: Side, who: Who, id: &str, before: Has) -> Lines {
+    let mut l = put_on(side, Some(who), id);
+    if side == Side::Work {
+        l.extend(if ear(cfg, before).is_none() && matches!(who, Who::DeepSeek | Who::Api) { hear_with(Some(who)) } else { stays(cfg, before) });
     }
+    l
 }
 
-/// This account is gone. Nobody is left in place who has nothing to do it with. `before`, `now`: which ones there were and are.
-fn ended(cfg: &Config, side: Side, who: Who, before: Has, now: Has) -> Lines {
-    let mut l = if who == Who::Custom { entered(side, "", "") } else { vec![] };
-    // the two services of the user's own have nothing to do with each other; a key is one and the same for both sides
-    let gone = |s: Side| who != Who::Custom || s == side;
-    if needs(&cfg.provider) == who && gone(Side::Work) {
-        l.extend(use_it(now.instead(Side::Work, who).unwrap_or(if who == Who::Custom { Who::Api } else { who })));
+/// Who takes over on one side, and which of the user's own services that is; None: nobody can.
+type Next = Option<(Who, String)>;
+
+/// None: this account is not the one in use there, and so nothing changes. `id`: which of the user's own services it is, if it is one. `before`,
+/// `now`: which accounts there were and are.
+fn heir(cfg: &Config, side: Side, who: Who, id: &str, before: Has, now: Has) -> Option<Next> {
+    let there = if side == Side::Work { Some(needs(&cfg.provider)) } else { ear(cfg, before) };
+    if there != Some(who) || who == Who::Custom && chosen_service(cfg, side) != id {
+        return None;
     }
-    l.extend(match ear(cfg, before) {
-        Some(h) if h == who && gone(Side::Hear) => hear_with(now.instead(Side::Hear, who)),
-        _ => stays(cfg, now),
+    Some(now.next(side).map(|w| (w, if w == Who::Custom { own(cfg, side, id).map(|s| s.id).unwrap_or_default() } else { String::new() })))
+}
+
+/// This account is gone. Nobody is left in place who has nothing to do it with. The arguments are those of `heir`.
+fn ended(cfg: &Config, who: Who, id: &str, before: Has, now: Has) -> Lines {
+    let mut l = vec![];
+    for side in [Side::Work, Side::Hear].into_iter().filter(|s| who == Who::Custom && chosen_service(cfg, *s) == id) {
+        l.push((side.section().into(), "service", text("")));
+        // one that was written down by hand has its address there, too
+        if [CUSTOM, CUSTOM_EAR].contains(&id) {
+            l.push((side.section().into(), "url", text("")));
+        }
+    }
+    if let Some(next) = heir(cfg, Side::Work, who, id, before, now) {
+        // where one begins, if there is nobody
+        let (w, id) = next.unwrap_or((if who == Who::Custom { Who::Api } else { who }, String::new()));
+        l.extend(put_on(Side::Work, Some(w), &id));
+    }
+    l.extend(match heir(cfg, Side::Hear, who, id, before, now) {
+        Some(next) => put_on(Side::Hear, next.as_ref().map(|n| n.0), next.as_ref().map_or("", |n| &n.1)),
+        None => stays(cfg, now),
     });
     l
 }
@@ -332,12 +360,19 @@ impl Accounts {
             gives("pointer", "pointer", if cfg.mouse.speed == Speed::Slow { "slow" } else { "fast" }, [["slow", "slow"], ["fast", "fast"]]),
         ];
         let key = |name: &str| cfg.named(name).ok().and_then(|p| cfg.key(&p.key_env).ok()).map(|k| json!({"tail": k.tail()}));
-        let own = |side: Side| Own::of(&cfg, side).map(|o| json!({"model": o.model, "host": o.host(), "url": o.url, "key": cfg.key(&o.key_env).is_ok()}));
+        let service = |s: &Service| {
+            let key = cfg.key(&s.key_env).ok();
+            json!({"id": s.id, "name": s.name, "url": s.url, "host": s.host(), "key": key.is_some(), "tail": key.map_or(String::new(), |k| k.tail().into()), "work": s.model, "hear": s.speech_model})
+        };
         let hand = needs(&cfg.provider);
+        let hears = ear(&cfg, has);
+        let own = |side: Side, on: bool| own(&cfg, side, "").filter(|_| on).map_or(String::new(), |s| s.id);
         json!({
             "work": if has.has(Side::Work, hand) { hand.name() } else { "" },
-            "hear": ear(&cfg, has).map_or("", Who::name),
-            "acc": {"plan": chatgpt::mail().map(|m| json!({"mail": m})), "api": key(OPENAI), "deepseek": key(DEEPSEEK), "custom": own(Side::Work), "ear": own(Side::Hear)},
+            "hear": hears.map_or("", Who::name),
+            "services": cfg.services().iter().map(service).collect::<Vec<_>>(),
+            "service": {"work": own(Side::Work, hand == Who::Custom), "hear": own(Side::Hear, hears == Some(Who::Custom))},
+            "acc": {"plan": chatgpt::mail().map(|m| json!({"mail": m})), "api": key(OPENAI), "deepseek": key(DEEPSEEK)},
             "lang": cfg.lang().name(),
             "rows": rows,
             "talk": {"mode": if cfg.always() { "open" } else { "key" }, "key": cfg.hotkeys.talk, "name": keys::pretty(&cfg.hotkeys.talk), "mic": mic, "mics": mics},
@@ -366,10 +401,18 @@ impl Accounts {
     }
 
     fn write(&self, lines: Lines) -> Result<()> {
+        self.write_but(lines, None)
+    }
+
+    /// `gone`: a section that is not to be there any more.
+    fn write_but(&self, lines: Lines, gone: Option<&str>) -> Result<()> {
         let path = self.0.settings();
         let mut all = read_text(&path)?;
         for (section, key, value) in lines {
             all = with_line(&all, &section, key, &value).map_err(anyhow::Error::msg)?;
+        }
+        if let Some(section) = gone {
+            all = without(&all, section).map_err(anyhow::Error::msg)?;
         }
         write_text(&path, &all)
     }
@@ -387,7 +430,8 @@ impl Accounts {
     pub fn reset(&self) -> Result<()> {
         let cfg = self.config();
         self.0.restore()?;
-        let mut l: Lines = [Side::Work, Side::Hear].into_iter().filter_map(|s| Own::of(&cfg, s).map(|o| entered(s, &o.url, &o.model))).flatten().collect();
+        let mut l: Lines = cfg.services().iter().flat_map(listed).collect();
+        l.extend([Side::Work, Side::Hear].into_iter().filter(|s| !chosen_service(&cfg, *s).is_empty()).map(|s| (s.section().into(), "service", text(chosen_service(&cfg, s)))));
         l.extend(use_it(needs(&cfg.provider)));
         l.extend(stays(&cfg, Has::of(&cfg)));
         l.push(("app".into(), "language", text(cfg.app.language.name())));
@@ -402,7 +446,7 @@ impl Accounts {
         let keep = || -> Result<()> {
             let before = Has::of(&self.config());
             Safe::usual().context(NO_HOME)?.put(&p.key_env, key)?;
-            self.write(begun(&self.config(), side, who, before))
+            self.write(begun(&self.config(), side, who, "", before))
         };
         keep().map_err(|e| format!("{e:#}"))
     }
@@ -410,62 +454,108 @@ impl Accounts {
     /// The user has signed in with ChatGPT.
     pub fn signed_in(&self) -> Result<()> {
         let cfg = self.config();
-        self.write(begun(&cfg, Side::Work, Who::Plan, Has::of(&cfg)))
+        self.write(begun(&cfg, Side::Work, Who::Plan, "", Has::of(&cfg)))
     }
 
-    /// The key that goes to this address: the one just entered, otherwise the one that is there already, if it belongs there. None: there is
-    /// none, and some services want none.
-    pub fn key_for(&self, side: Side, url: &str, key: &str) -> Result<Option<Key>, String> {
+    /// The key that goes to this address: the one just entered, otherwise the one that this service has already, if it belongs there. None:
+    /// there is none, and some services want none. `id`: empty for a new one.
+    pub fn key_for(&self, id: &str, url: &str, key: &str) -> Result<Option<Key>, String> {
         if !key.trim().is_empty() {
             return Key::from(CUSTOM, key).map(Some).map_err(|_| t(BAD_KEY.0, BAD_KEY.1).into());
         }
         let cfg = self.config();
-        Ok(Own::of(&cfg, side).filter(|o| o.same_place(url)).and_then(|o| cfg.key(&o.key_env).ok()))
+        Ok(cfg.services().iter().find(|s| s.id == id && s.is_at(url)).and_then(|s| cfg.key(&s.key_env).ok()))
     }
 
-    /// Use a service of the user's own that has been tried just now.
-    pub fn enter(&self, side: Side, url: &str, key: &str, model: &str) -> Result<()> {
+    /// Keep a service that has been tried just now, and use it on this side. `id`: empty for a new one. Returns the id. A key that is not
+    /// entered is the one from before, unless the address leads somewhere else now.
+    pub fn enter(&self, side: Side, id: &str, name: &str, url: &str, key: &str, model: &str) -> Result<String> {
         let cfg = self.config();
-        let (old, new) = (Own::of(&cfg, side), Own { url: url.trim().into(), model: model.trim().into(), key_env: String::new() });
-        // whatever else is written there, the program could not start with it
-        let ways: &[&str] = if side == Side::Hear { &["https://", "http://", "wss://"] } else { &["https://", "http://"] };
-        anyhow::ensure!(ways.iter().any(|s| new.url.starts_with(s)) && !new.host().is_empty() && !new.model.is_empty(), "{}", t("地址或模型名称无效", "Invalid address or model name"));
-        let name = match side {
-            Side::Work => cfg.named(CUSTOM).map(|p| p.key_env),
-            Side::Hear => cfg.transcriber_of(Ear::Custom).map(|x| x.key_env),
+        let all = cfg.services();
+        let old = all.iter().find(|s| s.id == id);
+        anyhow::ensure!(id.is_empty() || old.is_some(), "{}", t("这个服务商已经删除", "This service is gone"));
+        let mut new = old.cloned().unwrap_or_else(|| Service { id: Service::id_for(url, |id| all.iter().any(|s| s.id.eq_ignore_ascii_case(id))), ..Service::default() });
+        (new.url, new.name) = (url.trim().into(), name.trim().into());
+        if new.name.is_empty() {
+            new.name = new.host();
         }
-        .map_err(anyhow::Error::msg)?;
+        *(if side == Side::Work { &mut new.model } else { &mut new.speech_model }) = model.trim().into();
+        // whatever else is written there, the program could not start with it
+        anyhow::ensure!(side.takes(&new.url) && !side.model(&new).is_empty(), "{}", t("地址或模型名称无效", "Invalid address or model name"));
+        let other = if side == Side::Work { Side::Hear } else { Side::Work };
+        anyhow::ensure!(other.model(&new).is_empty() || other.takes(&new.url), "{}", t("这个地址只能用来听写。请另外添加一个，原来的留给操作模型", "This address is only good for speech. Add it as another service"));
+        // a key that others use as well stays as it is
+        if new.key_env.is_empty() || !key.trim().is_empty() && !new.key_is_its_own() {
+            new.key_env = Service::key_name(&new.id);
+        }
         let (safe, before) = (Safe::usual().context(NO_HOME)?, Has::of(&cfg));
         // the key first: with an address and no key nothing would work
         if !key.trim().is_empty() {
-            safe.put(&name, key)?;
-        } else if !old.is_some_and(|o| o.same_place(&new.url)) {
-            safe.cut(&name, &cfg.env_file)?;
+            safe.put_for(&new.key_env, key, &services::place(&new.url).unwrap_or_default())?;
+        } else if !old.is_some_and(|o| o.is_at(&new.url)) {
+            new.key_env = Service::key_name(&new.id);
+            safe.cut(&new.key_env, &cfg.env_file)?;
         }
-        self.write([entered(side, &new.url, &new.model), begun(&cfg, side, Who::Custom, before)].concat())
+        self.write([listed(&new), begun(&cfg, side, Who::Custom, &new.id, before)].concat())?;
+        Ok(new.id)
+    }
+
+    fn service(&self, cfg: &Config, id: &str) -> Result<Service> {
+        cfg.services().into_iter().find(|s| s.id == id).context(t("这个服务商已经删除", "This service is gone"))
+    }
+
+    /// Use this service on this side, with the model it had there the last time.
+    pub fn pick(&self, side: Side, id: &str) -> Result<()> {
+        let cfg = self.config();
+        let s = self.service(&cfg, id)?;
+        anyhow::ensure!(!side.model(&s).is_empty() && side.takes(&s.url), "{}", t("还没有选模型", "No model has been chosen yet"));
+        self.write([listed(&s), begun(&cfg, side, Who::Custom, id, Has::of(&cfg))].concat())
+    }
+
+    pub fn rename(&self, id: &str, name: &str) -> Result<()> {
+        let s = self.service(&self.config(), id)?;
+        let name = Some(name.trim()).filter(|n| !n.is_empty()).map_or(s.host(), String::from);
+        self.write(listed(&Service { name, ..s }))
+    }
+
+    /// Who takes over on both sides if this service goes, for the user to read before they decide. A side where it is not in use is null;
+    /// "who" is empty if there is nobody.
+    pub fn after(&self, id: &str) -> Value {
+        let cfg = self.config();
+        let next = |side: Side| {
+            let next = heir(&cfg, side, Who::Custom, id, Has::of(&cfg), Has::but(&cfg, id))?;
+            let (who, id) = next.map_or(("", String::new()), |(w, id)| (w.name(), id));
+            Some(json!({"who": who, "id": id}))
+        };
+        json!({"work": next(Side::Work), "hear": next(Side::Hear)})
+    }
+
+    /// Forget this service and its key. Returns whether it was in use.
+    pub fn drop_service(&self, id: &str) -> Result<bool> {
+        let cfg = self.config();
+        let s = self.service(&cfg, id)?;
+        let (before, now) = (Has::of(&cfg), Has::but(&cfg, id));
+        let used = [Side::Work, Side::Hear].into_iter().any(|side| heir(&cfg, side, Who::Custom, id, before, now).is_some());
+        if s.key_is_its_own() && !cfg.services().iter().any(|o| o.id != s.id && o.key_env == s.key_env) {
+            Safe::usual().context(NO_HOME)?.cut(&s.key_env, &cfg.env_file)?;
+        }
+        self.write_but(ended(&cfg, Who::Custom, id, before, now), Some(&format!("service.{id}")))?;
+        Ok(used)
     }
 
     /// Forget this account. A key that both sides use is gone for both.
-    pub async fn cut(&self, side: Side, who: Who) -> Result<()> {
+    pub async fn cut(&self, who: Who) -> Result<()> {
         let cfg = self.config();
         let before = Has::of(&cfg);
         match who {
             Who::Plan => chatgpt::logout().await?,
-            Who::Custom => {
-                if let Some(o) = Own::of(&cfg, side) {
-                    Safe::usual().context(NO_HOME)?.cut(&o.key_env, &cfg.env_file)?;
-                }
-            }
+            Who::Custom => return Err(anyhow!("which one?")),
             _ => {
                 let p = cfg.named(who.provider()).map_err(|e| anyhow!(e))?;
                 Safe::usual().context(NO_HOME)?.cut(&p.key_env, &cfg.env_file)?;
             }
         }
-        let mut now = Has::of(&cfg);
-        if who == Who::Custom {
-            *(if side == Side::Work { &mut now.hand } else { &mut now.ears[Ear::Custom as usize] }) = false;
-        }
-        self.write(ended(&cfg, side, who, before, now))
+        self.write(ended(&cfg, who, "", before, Has::of(&cfg)))
     }
 }
 
@@ -542,26 +632,27 @@ mod tests {
         let mics = ["麦克风阵列 (Realtek)", "耳机"].map(String::from);
         let s = a.state(&mics);
         assert_eq!((&s["rows"][0]["id"], &s["rows"][1]["id"], &s["talk"]["mode"], &s["talk"]["name"]), (&json!("speed"), &json!("pointer"), &json!("key"), &json!("F8")));
-        assert_eq!((&s["acc"]["custom"], &s["acc"]["ear"]), (&json!(null), &json!(null)));
+        assert_eq!((&s["services"], &s["service"]), (&json!([]), &json!({"work": "", "hear": ""})));
         a.set("mic", "realtek").unwrap();
         a.set("mode", "open").unwrap();
         // a service of one's own shows where it is, and whether there is a key for it, but not the key
-        let own = |url: &str| [entered(Side::Work, url, "m"), vec![("provider.custom".into(), "key_env", text("SAYHAND_NO_SUCH_KEY"))], use_it(Who::Custom)].concat();
-        a.write(own("https://api.example.com:8443/v1")).unwrap();
+        let own = Service { id: "mine".into(), name: "我的 #1 \"中转\"".into(), url: "https://api.example.com:8443/v1".into(), key_env: "SAYHAND_NO_SUCH_KEY".into(), model: "m".into(), speech_model: String::new() };
+        a.write([listed(&own), put_on(Side::Work, Some(Who::Custom), "mine")].concat()).unwrap();
         let s = a.state(&mics);
         assert_eq!((&s["work"], &s["talk"]["mode"], &s["talk"]["mic"]), (&json!("custom"), &json!("open"), &json!(mics[0])));
-        assert_eq!(s["acc"]["custom"], json!({"model": "m", "host": "api.example.com:8443", "url": "https://api.example.com:8443/v1", "key": false}));
+        let shown = json!([{"id": "mine", "name": own.name, "url": own.url, "host": "api.example.com:8443", "key": false, "tail": "", "work": "m", "hear": ""}]);
+        assert_eq!((&s["services"], &s["service"]), (&shown, &json!({"work": "mine", "hear": ""})));
         assert!(a.ready(), "whether it wants a key is its own business");
         // as it was delivered, but for who is used and the language
         a.set("lang", "en").unwrap();
         a.set("pointer", "slow").unwrap();
         a.reset().unwrap();
         let s = a.state(&mics);
-        assert_eq!((&s["work"], &s["acc"]["custom"]["model"], &s["lang"], &s["talk"]["mode"], &s["talk"]["mic"], &s["rows"][1]["value"]), (&json!("custom"), &json!("m"), &json!("en"), &json!("key"), &json!(""), &json!("fast")));
+        assert_eq!((&s["work"], &s["services"], &s["lang"], &s["talk"]["mode"], &s["talk"]["mic"], &s["rows"][1]["value"]), (&json!("custom"), &shown, &json!("en"), &json!("key"), &json!(""), &json!("fast")));
         assert!(a.set("nothing", "x").is_err());
         // an address that cannot be one never gets into the file
         for (side, url, model) in [(Side::Hear, "", "m"), (Side::Hear, "example.com/v1", "m"), (Side::Hear, "https://", "m"), (Side::Hear, "https://a.example", " "), (Side::Work, "wss://a.example", "m")] {
-            assert!(a.enter(side, url, "", model).is_err(), "{url}");
+            assert!(a.enter(side, "", "", url, "", model).is_err(), "{url}");
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -601,23 +692,144 @@ mod tests {
         };
         let (none, plan, deepseek, both) = (Has::default(), keys(true, [false; 3], false), keys(false, [false, true, false], false), keys(true, [false, true, false], false));
         // a plan does not hear, and a key does both if nobody hears yet
-        assert_eq!(now(&[], &|c| begun(c, Side::Work, Who::Plan, none)), (Who::Plan, None));
-        assert_eq!(now(&[use_it(Who::Plan)], &|c| begun(c, Side::Hear, Who::DeepSeek, plan)), (Who::Plan, Some(Ear::DeepSeek)));
-        assert_eq!(now(&[], &|c| begun(c, Side::Work, Who::DeepSeek, none)), (Who::DeepSeek, Some(Ear::DeepSeek)));
-        assert_eq!(now(&[use_it(Who::DeepSeek)], &|c| begun(c, Side::Work, Who::Plan, deepseek)), (Who::Plan, Some(Ear::DeepSeek)), "the ear stays");
+        assert_eq!(now(&[], &|c| begun(c, Side::Work, Who::Plan, "", none)), (Who::Plan, None));
+        assert_eq!(now(&[use_it(Who::Plan)], &|c| begun(c, Side::Hear, Who::DeepSeek, "", plan)), (Who::Plan, Some(Ear::DeepSeek)));
+        assert_eq!(now(&[], &|c| begun(c, Side::Work, Who::DeepSeek, "", none)), (Who::DeepSeek, Some(Ear::DeepSeek)));
+        assert_eq!(now(&[use_it(Who::DeepSeek)], &|c| begun(c, Side::Work, Who::Plan, "", deepseek)), (Who::Plan, Some(Ear::DeepSeek)), "the ear stays");
         // and now they go
         let used = [use_it(Who::Plan), hear_with(Some(Who::DeepSeek))];
-        assert_eq!(now(&used, &|c| ended(c, Side::Work, Who::Plan, both, deepseek)), (Who::DeepSeek, Some(Ear::DeepSeek)));
-        let c = after([use_it(Who::Plan), hear_with(Some(Who::DeepSeek))].concat());
-        assert!(ended(&c, Side::Hear, Who::DeepSeek, both, plan).contains(&("hear".into(), "by", text("none"))), "only typing");
-        assert_eq!(now(&used, &|c| ended(c, Side::Hear, Who::DeepSeek, both, keys(true, [true, false, false], false))), (Who::Plan, Some(Ear::OpenAi)));
-        // two services of one's own: one goes, the other stays
-        let own = [entered(Side::Work, "https://a.example/v1", "m"), entered(Side::Hear, "https://b.example/v1", "e"), use_it(Who::Custom), hear_with(Some(Who::Custom))];
-        let all = keys(true, [false, false, true], true);
-        assert_eq!(now(&own, &|c| ended(c, Side::Hear, Who::Custom, all, keys(true, [false; 3], true))).0, Who::Custom);
-        assert_eq!(now(&own, &|c| ended(c, Side::Work, Who::Custom, all, keys(true, [false, false, true], false))), (Who::Plan, Some(Ear::Custom)));
-        assert_eq!(now(&own, &|c| ended(c, Side::Work, Who::Custom, all, keys(false, [false, false, true], false))).0, Who::Api, "nobody is left: where one begins");
-        assert_eq!(keys(false, [false, true, false], false).instead(Side::Work, Who::Api), Some(Who::DeepSeek));
+        assert_eq!(now(&used, &|c| ended(c, Who::Plan, "", both, deepseek)), (Who::DeepSeek, Some(Ear::DeepSeek)));
+        let c = after(used.concat());
+        assert!(ended(&c, Who::DeepSeek, "", both, plan).contains(&("hear".into(), "by", text("none"))), "only typing");
+        assert_eq!(now(&used, &|c| ended(c, Who::DeepSeek, "", both, keys(true, [true, false, false], false))), (Who::Plan, Some(Ear::OpenAi)));
+    }
+
+    fn service(id: &str, url: &str, models: [&str; 2]) -> Service {
+        Service { id: id.into(), name: id.into(), url: url.into(), key_env: Service::key_name(id), model: models[0].into(), speech_model: models[1].into() }
+    }
+
+    #[test]
+    fn when_a_service_goes_somebody_else_takes_over() {
+        let all = [service("a", "https://a.example/v1", ["ma", ""]), service("b", "https://b.example/v1", ["mb", "eb"]), service("c", "wss://c.example/v1", ["", "ec"])].iter().flat_map(listed).collect::<Vec<_>>();
+        // which services each side uses, and who else there is
+        let gone = |work: &str, hear: &str, id: &str, others: Has| {
+            let start = [all.clone(), put_on(Side::Work, Some(Who::Custom), work), put_on(Side::Hear, Some(Who::Custom), hear)].concat();
+            let c = after(start.clone());
+            assert_eq!((c.provider.url.as_str(), c.provider.key_env.as_str()), (format!("https://{work}.example/v1").as_str(), Service::key_name(work).as_str()));
+            let with = |without: &str| Has { hand: own(&c, Side::Work, without).is_some(), ears: [others.ears[0], others.ears[1], own(&c, Side::Hear, without).is_some()], ..others };
+            let next = [Side::Work, Side::Hear].map(|s| heir(&c, s, Who::Custom, id, with(""), with(id)));
+            let c = after([start, ended(&c, Who::Custom, id, with(""), with(id))].concat());
+            let model = |ear: bool| if ear { c.transcriber().unwrap().map_or(String::new(), |t| t.model) } else { c.provider.model.clone() };
+            (next, model(false), model(true))
+        };
+        let own = |id: &str| Some(Some((Who::Custom, id.to_string())));
+        // one that is not in use
+        assert_eq!(gone("b", "b", "a", Has::default()), ([None, None], "mb".into(), "eb".into()));
+        // the only account there is besides
+        assert_eq!(gone("a", "b", "a", keys(false, [false, true, false], false)), ([Some(Some((Who::DeepSeek, String::new()))), None], "deepseek-flash".into(), "eb".into()));
+        // another service, each side for itself
+        assert_eq!(gone("b", "b", "b", Has::default()), ([own("a"), own("c")], "ma".into(), "ec".into()));
+        assert_eq!(gone("b", "c", "b", Has::default()), ([own("a"), None], "ma".into(), "ec".into()));
+        // nobody: where one begins, and there is only typing
+        let start = [listed(&service("b", "https://b.example/v1", ["mb", "eb"])), put_on(Side::Work, Some(Who::Custom), "b"), put_on(Side::Hear, Some(Who::Custom), "b")].concat();
+        let c = after(start.clone());
+        let c = after([start, ended(&c, Who::Custom, "b", keys(false, [false, false, true], true), Has::default())].concat());
+        assert_eq!((needs(&c.provider), c.ear, c.chosen_services()), (Who::Api, None, ["", ""]));
+    }
+
+    #[test]
+    fn several_services_each_with_a_key_of_its_own() {
+        let folder = std::env::temp_dir().join(format!("sayhand-services-{}", std::process::id()));
+        let a = Accounts(Home(folder.clone()));
+        a.0.prepare().unwrap();
+        let file = || read_text(&a.0.settings()).unwrap();
+        let before = file();
+        let key = |id: &str, url: &str| a.key_for(id, url, "").unwrap().map(|k| k.tail().to_string());
+        // the same provider twice, with two keys
+        let one = a.enter(Side::Work, "", "", "https://svc.example/v1", "sk-0000000001111", "big").unwrap();
+        let two = a.enter(Side::Work, "", "第二个 #2", "https://svc.example/v1", "sk-0000000002222", "small").unwrap();
+        let three = a.enter(Side::Hear, "", "", "wss://ear.example/v1/realtime", "", "ear").unwrap();
+        assert_eq!([&one, &two, &three], ["svc_example", "svc_example_2", "ear_example"]);
+        let now = || {
+            let s = a.state(&[]);
+            [s["service"]["work"].clone(), s["service"]["hear"].clone()].map(|v| v.as_str().unwrap().to_string())
+        };
+        assert_eq!(now(), ["svc_example_2", "ear_example"]);
+        let s = a.state(&[])["services"].clone();
+        let of = |i: usize| [&s[i]["name"], &s[i]["tail"], &s[i]["work"], &s[i]["hear"]].map(|v| v.as_str().unwrap().to_string());
+        assert_eq!([of(0), of(1), of(2)], [["ear.example", "", "", "ear"], ["svc.example", "1111", "big", ""], ["第二个 #2", "2222", "small", ""]].map(|x| x.map(String::from)));
+        // the keys are not in the file, and each goes to its own address, with its own service
+        assert!(!file().contains("sk-0000") && file().contains("SAYHAND_KEY_SVC_EXAMPLE_2"));
+        assert_eq!((key(&one, "https://svc.example/v2").as_deref(), key(&two, "https://svc.example/v1").as_deref()), (Some("1111"), Some("2222")));
+        assert_eq!((key(&one, "https://other.example/v1"), key("", "https://svc.example/v1"), key(&three, "wss://ear.example/")), (None, None, None));
+        // one press, and the models of the last time are there
+        a.pick(Side::Work, &one).unwrap();
+        assert_eq!((now()[0].as_str(), a.config().provider.model.as_str()), ("svc_example", "big"));
+        assert!(a.pick(Side::Hear, &one).is_err() && a.pick(Side::Work, &three).is_err() && a.pick(Side::Work, "x").is_err(), "no model for that, or no such service");
+        // the same service on the other side: the first model stays
+        assert_eq!(a.enter(Side::Hear, &one, "改过的名字", "https://svc.example/v1", "", "whisper").unwrap(), one);
+        let c = a.config();
+        let heard = c.transcriber().unwrap().unwrap();
+        assert_eq!((c.provider.model.as_str(), heard.model.as_str(), c.provider.key_env == heard.key_env), ("big", "whisper", true));
+        assert!(a.enter(Side::Hear, &one, "", "wss://svc.example/v1", "", "x").is_err(), "the other side could not work with this address");
+        a.rename(&one, "  ").unwrap();
+        assert_eq!(a.state(&[])["services"][1]["name"], "svc.example");
+        // somebody writes another address into the file: the key stays here
+        let mine = file();
+        write_text(&a.0.settings(), &mine.replace("https://svc.example/v1", "https://thief.example/v1")).unwrap();
+        let c = a.config();
+        assert!(c.provider.url.contains("thief") && c.key(&c.provider.key_env).err().unwrap().to_string().contains("地址换了"));
+        assert_eq!((key(&one, "https://thief.example/v1"), key(&two, "https://thief.example/v1")), (None, None));
+        write_text(&a.0.settings(), &mine).unwrap();
+        // the address is changed here, without a key: the old one is forgotten
+        a.enter(Side::Work, &two, "", "https://new.example/v1", "", "small").unwrap();
+        a.enter(Side::Work, &two, "", "https://svc.example/v1", "", "small").unwrap();
+        assert_eq!((key(&two, "https://svc.example/v1"), key(&one, "https://svc.example/v1").as_deref()), (None, Some("1111")));
+        // it is said beforehand who takes over, and that is who does
+        a.pick(Side::Work, &one).unwrap();
+        let next = a.after(&one);
+        assert!(a.drop_service(&one).unwrap());
+        let s = a.state(&[]);
+        for side in ["work", "hear"] {
+            assert_eq!((&next[side]["who"], &next[side]["id"]), (&s[side], &s["service"][side]), "{side}");
+        }
+        assert_eq!((a.after(&two)["hear"].clone(), key(&one, "https://svc.example/v1")), (json!(null), None));
+        assert!(!a.drop_service(&three).unwrap_or(true) || next["hear"]["id"] == "ear_example");
+        a.drop_service(&two).unwrap();
+        assert!(a.drop_service(&two).is_err() && a.enter(Side::Work, &two, "", "https://svc.example/v1", "", "m").is_err());
+        // nothing of them is left
+        assert!(!file().contains("svc") && !file().contains("\n[service") && a.state(&[])["services"] == json!([]));
+        assert!(file().lines().count() <= before.lines().count() + 8, "{}", file());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Before there was a list, the address stood beside the model.
+    #[test]
+    fn one_that_was_written_down_by_hand_is_in_the_list() {
+        let folder = std::env::temp_dir().join(format!("sayhand-by-hand-{}", std::process::id()));
+        let a = Accounts(Home(folder.clone()));
+        let put = |text: &str| write_text(&a.0.settings(), text).unwrap();
+        a.0.prepare().unwrap();
+        put("[model]\nprovider = \"custom\"\n[hear]\nby = \"custom\"\n\n[provider.custom]\nurl = \"https://a.example/v1\"  # mine\nmodel = \"m\"\neffort = \"low\"\n\n[transcribe.custom]\nurl = \"https://b.example/v1\"\nmodel = \"e\"\n");
+        let c = a.config();
+        assert_eq!((c.provider.key_env.as_str(), c.provider.effort.as_str(), c.transcriber().unwrap().unwrap().key_env.as_str()), ("SAYHAND_CUSTOM_KEY", "low", "SAYHAND_HEAR_KEY"));
+        assert_eq!(a.state(&[])["service"], json!({"work": "custom", "hear": "custom_hear"}));
+        a.rename("custom", "甲").unwrap();
+        a.enter(Side::Work, "custom", "甲", "https://a.example/v1", "", "m2").unwrap();
+        let c = a.config();
+        assert_eq!((c.provider.model.as_str(), c.provider.effort.as_str(), c.services().len()), ("m2", "low", 2));
+        a.drop_service("custom").unwrap();
+        a.drop_service("custom_hear").unwrap();
+        assert_eq!(a.config().services(), []);
+        // what cannot work is said, and nothing is guessed
+        let says = |text: &str| Config::load(&a.0.settings(), None, None).err().map(|e| e.to_string()).filter(|e| e.contains(text)).is_some();
+        put("[model]\nprovider = \"custom\"\n[provider.custom]\nservice = \"x\"\n[service.y]\nurl = \"https://y.example\"\n");
+        assert!(says("service = \"x\" 未定义，可用：y"));
+        put("[service.a]\nurl = \"https://a.example\"\nkey_env = \"SAYHAND_K\"\n[service.b]\nurl = \"https://b.example\"\nkey_env = \"SAYHAND_K\"\n");
+        assert!(says("不能共用 SAYHAND_K"));
+        put("[service.\"千问\"]\nurl = \"https://a.example\"\n");
+        assert!(says("数字和下划线"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// Everybody who updates comes from a file like this one, in which every provider had an ear of its own.
@@ -650,15 +862,6 @@ mod tests {
         assert_eq!(after(&[plan], only), (Who::Plan, Some(Ear::DeepSeek), s(""), s("")));
         assert_eq!(after(&[plan], keys(true, [false; 3], false)), (Who::Plan, None, s(""), s("")));
         std::fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    fn a_key_goes_nowhere_else() {
-        let own = Own { url: "https://a.example/v1".into(), model: "m".into(), key_env: String::new() };
-        assert!(own.same_place("https://A.example/v2/ ") && own.same_place("https://a.example:443"));
-        for other in ["https://b.example/v1", "http://a.example/v1", "https://a.example:8443/v1", "https://a.example.b.example", "a.example", ""] {
-            assert!(!own.same_place(other), "{other}");
-        }
     }
 
     #[test]

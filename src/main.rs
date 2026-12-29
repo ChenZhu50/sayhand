@@ -44,6 +44,7 @@ mod probe;
 mod prompts;
 mod proxy;
 mod replay;
+mod services;
 mod settings_window;
 mod sim;
 mod snaps;

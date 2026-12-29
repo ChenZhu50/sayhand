@@ -30,6 +30,11 @@ fn clicks(all: &[(i32, i32)]) -> Reply {
 
 /// It gives these answers to what comes with a picture, one after the other, and this one to everything else.
 async fn own(r: &mut Rig, places: Places, script: Vec<Reply>, aside: Reply) -> Heard {
+    own_sized(r, (places, false), script, aside).await
+}
+
+/// The same; the second of them says whether large pictures arrive there as they are.
+async fn own_sized(r: &mut Rig, places: (Places, bool), script: Vec<Reply>, aside: Reply) -> Heard {
     let script = Mutex::new(VecDeque::from(script));
     let (url, asked) = service(move |a| match a.body["tools"].is_array() {
         true => script.lock().unwrap().pop_front().unwrap_or_else(|| (500, "text/plain", "it was not to be asked so often".into())),
@@ -86,15 +91,16 @@ async fn a_model_that_counts_in_thousandths_presses_the_right_place() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_model_that_counts_in_pixels_gets_a_picture_that_nobody_makes_smaller() {
-    let mut r = held("own-pixels", None);
-    let (w, h) = crate::crops::for_anybody(1920, 1080, 1.0);
-    let asked = own(&mut r, Places::Pixels, vec![clicks(&[(w as i32 / 2, h as i32 / 2)]), calls(&[("done", json!({}))])], says("")).await;
-    r.type_in("点一下中间");
-    let did = r.until("the end", |r| r.a.task.finished.is_some()).await;
-    let middle = crate::frame::to_native(w as i32 / 2, h as i32 / 2, (w, h), (1920, 1080));
-    assert_eq!(did, [format!("click({}, {})", middle.0, middle.1)]);
-    assert!((middle.0 - 960).abs() < 3 && (middle.1 - 540).abs() < 3, "{middle:?}");
-    assert!(newest(&questions(&asked)[0]).contains(&format!("Screen now, {w}x{h} pixels")));
+    for (large, (w, h)) in [(false, crate::crops::for_anybody(1920, 1080, 1.0)), (true, crate::crops::TRIED)] {
+        let mut r = held(&format!("own-pixels-{large}"), None);
+        let asked = own_sized(&mut r, (Places::Pixels, large), vec![clicks(&[(w as i32 / 2, h as i32 / 2)]), calls(&[("done", json!({}))])], says("")).await;
+        r.type_in("点一下中间");
+        let did = r.until("the end", |r| r.a.task.finished.is_some()).await;
+        let middle = crate::frame::to_native(w as i32 / 2, h as i32 / 2, (w, h), (1920, 1080));
+        assert_eq!(did, [format!("click({}, {})", middle.0, middle.1)]);
+        assert!((middle.0 - 960).abs() < 3 && (middle.1 - 540).abs() < 3, "{middle:?}");
+        assert!(newest(&questions(&asked)[0]).contains(&format!("Screen now, {w}x{h} pixels")));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

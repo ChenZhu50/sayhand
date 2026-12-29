@@ -495,28 +495,55 @@ impl Window {
             "cancel" => self.give_up(),
             "test" => {
                 self.give_up();
-                let (Some(side), app, [url, key, model]) = (side, self.app.clone(), ["url", "key", "model"].map(|k| s(k).to_string())) else { return };
-                self.doing = Some(self.later(async move { tried(&app, side, &url, &key, &model).await }));
+                let (Some(side), app, [id, url, key, model]) = (side, self.app.clone(), ["id", "url", "key", "model"].map(|k| s(k).to_string())) else { return };
+                self.doing = Some(self.later(async move { tried(&app, side, &id, &url, &key, &model).await }));
             }
             "models" => {
                 if let Some(a) = self.asking.take() {
                     a.abort();
                 }
-                let (Some(side), n, app, [url, key]) = (side, m["n"].clone(), self.app.clone(), ["url", "key"].map(|k| s(k).to_string())) else { return };
-                self.asking = Some(self.later(async move { json!({"say": "models", "n": n, "names": offered(&app, side, &url, &key).await}) }));
+                let (Some(side), n, app, [id, url, key]) = (side, m["n"].clone(), self.app.clone(), ["id", "url", "key"].map(|k| s(k).to_string())) else { return };
+                self.asking = Some(self.later(async move { json!({"say": "models", "n": n, "names": offered(&app, side, &id, &url, &key).await}) }));
             }
             "use" => {
                 let Some(side) = side else { return };
                 let first = !self.app.accounts().ready();
-                match self.app.accounts().enter(side, s("url"), s("key"), s("model")) {
-                    Ok(()) => self.say(&connected(&self.app, self.mics.as_deref().unwrap_or_default(), side, Who::Custom, first)),
+                match self.app.accounts().enter(side, s("id"), s("name"), s("url"), s("key"), s("model")) {
+                    Ok(id) => {
+                        let mut done = connected(&self.app, self.mics.as_deref().unwrap_or_default(), side, Who::Custom, first);
+                        done["id"] = id.into();
+                        self.say(&done);
+                    }
                     Err(e) => self.say(&tested(false, &format!("{e:#}"), "")),
                 }
             }
+            // whoever is at work finishes with the one from before
+            "pick" => {
+                let Some(side) = side else { return };
+                match self.app.accounts().pick(side, s("id")) {
+                    Ok(()) => self.app.changed(false),
+                    Err(e) => complain(&format!("{e:#}")),
+                }
+                self.state();
+            }
+            "rename" => {
+                if let Err(e) = self.app.accounts().rename(s("id"), s("name")) {
+                    complain(&format!("{e:#}"));
+                }
+                self.state();
+            }
+            // without its key nobody can go on with it, so if it is in use, it stops now
+            "drop" => {
+                match self.app.accounts().drop_service(s("id")) {
+                    Ok(used) => self.app.changed(used),
+                    Err(e) => complain(&format!("{e:#}")),
+                }
+                self.state();
+            }
             "cut" => {
-                let (Some(who), Some(side), app, mics) = (who, side, self.app.clone(), self.mics.clone().unwrap_or_default()) else { return };
+                let (Some(who), app, mics) = (who, self.app.clone(), self.mics.clone().unwrap_or_default()) else { return };
                 self.later(async move {
-                    let _ = app.accounts().cut(side, who).await;
+                    let _ = app.accounts().cut(who).await;
                     app.changed(true);
                     json!({"say": "state", "state": state_of(&app, &mics)})
                 });
@@ -624,8 +651,8 @@ fn tested(ok: bool, text: &str, bad: &str) -> Value {
 }
 
 /// The models a service of the user's own says it has. Empty: it does not say, or does not answer.
-async fn offered(app: &App, side: Side, url: &str, key: &str) -> Vec<String> {
-    let (Ok(key), Ok(http)) = (app.accounts().key_for(side, url, key), crate::vision::client()) else { return vec![] };
+async fn offered(app: &App, side: Side, id: &str, url: &str, key: &str) -> Vec<String> {
+    let (Ok(key), Ok(http)) = (app.accounts().key_for(id, url, key), crate::vision::client()) else { return vec![] };
     let auth = key.map(Auth::Key);
     match side {
         Side::Work => probe::offers(&http, url, auth.as_ref()).await,
@@ -634,8 +661,8 @@ async fn offered(app: &App, side: Side, url: &str, key: &str) -> Vec<String> {
 }
 
 /// Try a service of the user's own: a few small questions, and what comes of them in one sentence.
-async fn tried(app: &App, side: Side, url: &str, key: &str, model: &str) -> Value {
-    let key = match app.accounts().key_for(side, url, key) {
+async fn tried(app: &App, side: Side, id: &str, url: &str, key: &str, model: &str) -> Value {
+    let key = match app.accounts().key_for(id, url, key) {
         Ok(k) => k,
         Err(why) => return tested(false, &why, "key"),
     };
@@ -690,6 +717,9 @@ fn state_of(app: &App, mics: &[String]) -> Value {
     let mut s = app.accounts().state(mics);
     s["first"] = app.guiding().into();
     s["page"] = (*WANTED.lock().unwrap()).into();
+    for x in s["services"].as_array_mut().into_iter().flatten() {
+        x["after"] = app.accounts().after(x["id"].as_str().unwrap_or_default());
+    }
     s
 }
 
