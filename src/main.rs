@@ -552,7 +552,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
         follows: false,
         grip: executor::Grip::default(),
         search: false,
-        eager: cfg.provider.twice,
+        eager: cfg.first_look(),
         short: cfg.looks_early(),
     };
     let (jobs, jobs_rx) = std::sync::mpsc::channel();

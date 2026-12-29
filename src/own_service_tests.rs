@@ -89,6 +89,32 @@ async fn a_model_that_counts_in_thousandths_presses_the_right_place() {
     assert!((r.a.ledger.spent().0 - 0.004).abs() < 1e-9, "it says itself what it costs");
 }
 
+/// The quicker of two answers is done, the other one is not, and the conversation goes on as if there had been only one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn at_the_fast_speed_each_question_goes_out_twice_and_is_done_once() {
+    let mut r = held("own-fast", None);
+    let (click, end) = (clicks(&[(500, 500)]), calls(&[("done", json!({}))]));
+    let asked = own(&mut r, Places::Thousandths, vec![click.clone(), click, end.clone(), end], says("")).await;
+    assert!(r.a.cfg.provider.one_by_one() && !r.a.cfg.provider.twice, "unless the user wants it otherwise");
+    (r.a.cfg.provider.pace, r.a.cfg.provider.twice) = (crate::config::Pace::Fast, true);
+    let both = async |n: usize| {
+        for _ in 0..400 {
+            if questions(&asked).len() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("{} instead of {n}", questions(&asked).len());
+    };
+    r.type_in("点一下中间");
+    both(2).await;
+    assert_eq!(r.until("the end", |r| r.a.task.finished.is_some()).await, ["click(960, 540)"]);
+    both(4).await;
+    let q = questions(&asked);
+    assert!(q.len() == 4 && q[0]["messages"] == q[1]["messages"] && q[2]["messages"] == q[3]["messages"]);
+    assert_eq!(roles(&q[2]), ["system", "user", "assistant", "tool", "user"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_model_that_counts_in_pixels_gets_a_picture_that_nobody_makes_smaller() {
     for (large, (w, h)) in [(false, crate::crops::for_anybody(1920, 1080, 1.0)), (true, crate::crops::TRIED)] {

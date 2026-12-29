@@ -1,7 +1,7 @@
 //! The user holds a key to talk, or types: what is asked, what waits, and what a provider that remembers nothing gets to read.
 use super::*;
 use crate::auth::Auth;
-use crate::config::{Api, Provider, Transcribe};
+use crate::config::{Api, Pace, Provider, Transcribe};
 use crate::transcriber::{Transcriber, tests as service};
 use crate::console_input::Typed;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -666,7 +666,7 @@ async fn the_pointer_waits_for_the_next_thing_with_a_key_as_well() {
 #[tokio::test]
 async fn a_page_that_has_loaded_is_asked_about_at_once() {
     let mut r = held("afresh", None);
-    r.a.cfg.provider.twice = true;
+    (r.a.cfg.provider.api, r.a.cfg.provider.pace, r.a.cfg.provider.twice) = (Api::DeepSeek, Pace::Fast, true);
     r.type_in("打开那个网页");
     let old: Vec<_> = r.a.flights.iter().filter(|(_, f)| !f.quick).map(|(id, _)| *id).collect();
     let rest = Duration::from_millis(r.a.cfg.screen.quiet_ms + 30);
@@ -708,13 +708,86 @@ async fn a_page_that_has_loaded_is_asked_about_at_once() {
     std::thread::sleep(rest);
     r.a.on_tick();
     assert_eq!(r.whys(), ["screen", "screen", AFRESH]);
-    // whoever wants to spend less waits for the answer
-    let mut r = held("afresh-not", None);
+    // it has nothing to do with how often each question goes out
+    let mut r = held("afresh-once", None);
+    (r.a.cfg.provider.api, r.a.cfg.provider.pace) = (Api::DeepSeek, Pace::Fast);
     r.type_in("打开那个网页");
     r.a.store.push(flat(1920, 1080, 90));
     std::thread::sleep(rest);
     r.a.on_tick();
-    assert_eq!(r.whys(), ["speech"]);
+    assert_eq!(r.whys(), ["speech", AFRESH]);
+}
+
+/// Whoever wants to spend less has one question at a time, and the one before is not read to its end for nothing.
+#[tokio::test]
+async fn at_the_normal_speed_one_question_follows_the_other() {
+    let begin = |name: &str, api: Api| {
+        let mut r = held(name, None);
+        (r.a.cfg.provider.api, r.a.cfg.provider.pace) = (api, Pace::Normal);
+        (r.a.cfg.model.quick, r.a.cfg.model.max_parallel) = (false, 1);
+        r.type_in("打开那个网页");
+        assert_eq!(r.whys(), ["speech"]);
+        // the program itself keeps the conversation, as with every service that remembers nothing
+        let id = r.flight();
+        let task = tokio::spawn(std::future::pending::<()>());
+        let f = r.a.flights.get_mut(&id).unwrap();
+        (f.abort, f.cancel) = (None, Some(task.abort_handle()));
+        (r, id, task)
+    };
+    let changes = |r: &mut Rig, v: u8| {
+        r.a.store.push(flat(1920, 1080, v));
+        std::thread::sleep(Duration::from_millis(r.a.cfg.screen.quiet_ms + 30));
+        r.a.on_tick();
+    };
+    for api in [Api::DeepSeek, Api::Custom] {
+        // something moves meanwhile: the answer may be right all the same
+        let (mut r, first, task) = begin(&format!("normal-{}", api.name()), api);
+        changes(&mut r, 90);
+        assert_eq!((r.whys(), r.flight()), (vec!["speech"], first));
+        r.answers(first, vec![Action::Click { x: 100, y: 100 }, Action::Wait { on: WaitFor::Screen }]);
+        assert!(!task.is_finished());
+        r.hands_done(true);
+        r.hands_done(false);
+        // what the last step was to wait for comes after the question: that one cannot know it
+        assert_eq!(r.whys(), ["next step"]);
+        let old = r.flight();
+        let task = tokio::spawn(std::future::pending::<()>());
+        let f = r.a.flights.get_mut(&old).unwrap();
+        (f.abort, f.cancel) = (None, Some(task.abort_handle()));
+        changes(&mut r, 200);
+        assert_eq!(r.whys(), ["screen"]);
+        assert!(task.await.unwrap_err().is_cancelled());
+        let off = overtaken_tests::lines(&r, "called_off");
+        assert!(off.len() == 1 && off[0]["id"] == old, "{off:?}");
+
+        // nothing is heard of it: it is given up first, and later than where a second one may simply be sent after it
+        let (mut r, first, task) = begin(&format!("silent-{}", api.name()), api);
+        let pass = |r: &mut Rig, ms: u64| {
+            let ms = Duration::from_millis(ms);
+            r.a.flights.values_mut().for_each(|f| (f.t0, f.heard_of) = (f.t0 - ms, f.heard_of - ms));
+            r.a.on_tick();
+        };
+        let silent = 3 * r.a.cfg.model.hedge_ms;
+        pass(&mut r, silent - 500);
+        assert_eq!(r.flight(), first);
+        pass(&mut r, 600);
+        assert_eq!(r.whys(), ["hedge"]);
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(overtaken_tests::lines(&r, "called_off")[0]["for"], SILENT);
+        let second = r.flight();
+        pass(&mut r, silent + 100);
+        assert_eq!((r.whys(), r.flight()), (vec!["hedge"], second), "the next time it is twice as long");
+        pass(&mut r, silent);
+        assert!(r.whys() == ["hedge"] && r.flight() != second, "and again only one");
+    }
+
+    // an answer that has done something is read to its end, for the conversation goes on from it
+    let (mut r, first, task) = begin("normal-won", Api::DeepSeek);
+    r.reply(first, Action::Click { x: 100, y: 100 });
+    assert!(r.a.flights[&first].won);
+    r.a.drop_flights(|_| true);
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished() && r.a.tails.contains_key(&first));
 }
 
 /// One question at a time, but the whole sentence is asked about as soon as it is there.

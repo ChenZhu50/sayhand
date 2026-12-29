@@ -25,7 +25,7 @@ If something is broken: "Restore defaults" in the settings window. The files as 
 | Start earlier | lower `[live] act_gate` and `ask_every_ms` |
 | Wait until I have finished | `act_gate` up to 0.8, `ask_every_ms = 0`, `pause_ms = 1200` |
 | Cheaper (GPT) | `[provider.openai] tier = "default"`, which is "Normal" in the settings window: half the price per token, may be slower |
-| Cheaper (DeepSeek) | `[provider.deepseek] twice = false`: requests with a screenshot cost about half, and are slower now and then |
+| Cheaper (DeepSeek) | `[provider.deepseek] speed = "normal"`: one request at a time, about half the cost, each step a little slower |
 | More careful, even if slower | `effort` of the model in use to `low` or higher |
 | A limit per day | `[budget] daily_usd` |
 | Ignore what others say | raise `[live] gate` (just talk, GPT) or `deepseek_gate` (just talk, DeepSeek) |
@@ -56,10 +56,10 @@ Preferences and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
 
 - `provider` (`"openai"`): which model works. `openai`, `deepseek`, or the name of a custom `[provider.<name>]`.
 - `session` (true): keep one conversation going. false: every request explains everything anew, slower and more expensive.
-- `quick` (GPT false, DeepSeek true): open apps with a separate request without a screenshot, about 0.5 s faster.
+- `quick` (GPT and "normal" false, "fast" true): open apps with a separate request without a screenshot, about 0.5 s faster.
 - `film` (true): the model may look at what appeared and vanished a moment ago. Kept in memory only, up to 96 MB.
-- `max_parallel` (GPT 1, DeepSeek 3): how many requests may run at once while the user is speaking.
-- `hedge_ms` (2500): when a request shows no activity for so many milliseconds, send another one and take the quicker answer. If that one stays silent as well, the next ones come later and later, until you say something new.
+- `max_parallel` (GPT and "normal" 1, "fast" 3): how many requests may run at once while the user is speaking.
+- `hedge_ms` (2500): when a request shows no activity for so many milliseconds, send another one and take the quicker answer. If that one stays silent as well, the next ones come later and later, until you say something new. With `speed = "normal"` it waits three times as long, and gives the old one up first.
 
 ### [provider.openai] and [provider.deepseek]
 
@@ -72,13 +72,17 @@ Preferences and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
 - `keep_tokens` (32000, 48000): drop old screenshots when the conversation gets longer than this. DeepSeek is sent the whole conversation every time, so more makes every step slower, and less makes it forget what it has read.
 - `url`, `key_env`: the address of the service, and the name of the key. `key_env` is a name, not the key itself.
 
+DeepSeek and your own services:
+
+- `speed` (`"fast"` for DeepSeek, `"normal"` for your own services): how it works. `fast`: every question about the screen goes out twice and the quicker answer counts, and when the screen has changed it asks again without waiting for the old answer. `normal`: one question at a time, about half the cost, each step a little slower, and much slower when the service has trouble. The values given for "fast" and "normal" here and under `[model]` and `[live]` follow it; what you write down yourself wins.
+- `twice` (fast true, normal false): send every request with a screenshot twice at the same time and take the quicker answer, at about twice the cost.
+
 DeepSeek only:
 
 - `show_press` (true): after a click that changed nothing, attach an enlarged picture of that spot.
-- `ahead` (true): think about the first step while it is still being decided whether the user has said enough.
+- `ahead` (fast true, normal false): think about the first step while it is still being decided whether the user has said enough.
 - `second_look` (true): look at an enlarged picture before clicking something narrow, such as an icon; about 1 s more.
-- `twice` (true): send every request with a screenshot twice at the same time and take the quicker answer, at about twice the cost.
-- `plain_after_ms` (4000): if nothing has happened after so long, ask again without thinking. 0 turns it off.
+- `plain_after_ms` (fast 4000, normal 0): if nothing has happened after so long, ask again without thinking. 0 turns it off.
 - `halves` (false): attach enlarged left and right halves of the screen every time.
 
 `preset` from earlier versions means nothing any more and can be deleted.
@@ -114,8 +118,8 @@ When it starts to act. "Just talk" means: only with `[hear] always = true`.
 - `decide` (`"gpt-6-luna"`): the model that decides whether to plan before the first step.
 - `gate` (0.6): just talk, GPT: how sure it has to be that the user means it, 0 to 1.
 - `deepseek_gate` (0.5): the same when somebody else than GPT listens.
-- `act_gate` (GPT 0.6, DeepSeek 0.3): just talk, GPT: how sure it has to be that something can be done now, 0 to 1.
-- `ask_every_ms` (GPT 2000, DeepSeek 1000): while the user is speaking, check at least this often whether something can be done. 0: not by the clock; otherwise 500 to 60000.
+- `act_gate` (GPT and "normal" 0.6, "fast" 0.3): just talk, GPT: how sure it has to be that something can be done now, 0 to 1.
+- `ask_every_ms` (GPT and "normal" 2000, "fast" 1000): while the user is speaking, check at least this often whether something can be done. 0: not by the clock; otherwise 500 to 60000.
 - `pause_ms` (700): check after a pause of this length, 200 to 10000.
 - `open_apps` (false), `open_gate` (0.8): let the speech model say which app to open, and how sure it has to be. This sends the names of the apps in the start menu to OpenAI.
 - `open_task` (true): while a task is going on, everything that is said goes to the model. false: `gate` always decides.

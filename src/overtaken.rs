@@ -29,6 +29,12 @@ impl Agent {
 
     /// Nobody waits for this answer any more, but the conversation may go on from it. `why`: for the log.
     pub(super) fn see_out(&mut self, id: u64, f: &Flight, why: &'static str) {
+        // nothing has come of it, and the next one is to be the only one that is paid for
+        if let Some(c) = f.cancel.as_ref().filter(|_| !f.won) {
+            c.abort();
+            self.log.ev("called_off", json!({"id": id, "for": why, "ms": f.t0.elapsed().as_millis() as u64}));
+            return;
+        }
         if f.abort.is_some() || f.quick {
             return;
         }

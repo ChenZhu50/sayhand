@@ -36,7 +36,7 @@ fn corrected(r: &mut Rig) {
     r.a.ask("speech");
 }
 
-fn lines(r: &Rig, ev: &str) -> Vec<serde_json::Value> {
+pub fn lines(r: &Rig, ev: &str) -> Vec<serde_json::Value> {
     let all: String = std::fs::read_dir(&r.dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("run-")).map(|f| std::fs::read_to_string(f.path()).unwrap()).collect();
     all.lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|v: &serde_json::Value| v["ev"] == ev).collect()
 }

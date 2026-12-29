@@ -664,6 +664,8 @@ struct Flight {
     basis: Basis,
     /// None for a question over the line: its answer is read to the end in any case, so that its cost is known.
     abort: Option<AbortHandle>,
+    /// Only where one question at a time is to be paid for: it ends as soon as nobody waits for it any more, see `see_out`.
+    cancel: Option<AbortHandle>,
     known: Known,
     /// Something came of it, so that it is part of the conversation.
     won: bool,
@@ -770,6 +772,8 @@ fn later(n: u32) -> Duration {
 
 /// The screen has changed since the question that is still open.
 const AFRESH: &str = "afresh";
+/// Nothing has been heard of it for too long.
+const SILENT: &str = "silent";
 /// Asked before it is known whether the words were meant for us.
 const AHEAD: &str = "ahead";
 
@@ -795,7 +799,7 @@ struct Placed {
 impl Flight {
     fn new(why: &'static str, basis: Basis, known: Known, quick: bool, abort: Option<AbortHandle>) -> Self {
         let (now, think) = (Instant::now(), known.think);
-        Self { t0: now, why, basis, abort, known, won: false, quick, got: false, used: false, hedged: false, think, waits: None, alive: now, heard_of: now, misread: false, first: None, ahead: None, ask: None, plain: false, unsure: None, thoughts: String::new(), spoke: false }
+        Self { t0: now, why, basis, abort, cancel: None, known, won: false, quick, got: false, used: false, hedged: false, think, waits: None, alive: now, heard_of: now, misread: false, first: None, ahead: None, ask: None, plain: false, unsure: None, thoughts: String::new(), spoke: false }
     }
 
     /// Only looks after the marks.
@@ -2019,7 +2023,7 @@ impl Agent {
             return;
         }
         self.held = None;
-        self.let_hang(self.vision.silence(Duration::from_millis(self.cfg.model.hedge_ms)));
+        self.let_hang(self.first_patience());
         if self.acting.is_some() || self.flights.values().filter(|f| !f.quick && !f.hedged).count() >= self.cfg.model.max_parallel && !self.give_way(why) {
             self.dirty = true;
             return;
@@ -2186,8 +2190,14 @@ impl Agent {
 
     /// A question of which nothing is heard for this long is asked once more; if that brings nothing either, the next time comes twice as late.
     fn patience(&self) -> Duration {
-        let first = self.vision.silence(Duration::from_millis(self.cfg.model.hedge_ms));
+        let first = self.first_patience();
         (first * (1 << self.unheard.min(5))).min(RETRY_MOST.max(first))
+    }
+
+    /// A second question on top of the first can only win. If the first has to be given up for it, it had better be lost: replayed with the times
+    /// of a day of trouble at DeepSeek, giving up after 2.5 s made everything twice as slow, and after 7.5 s nothing.
+    fn first_patience(&self) -> Duration {
+        self.vision.silence(Duration::from_millis(self.cfg.model.hedge_ms) * if self.cfg.provider.one_by_one() { 3 } else { 1 })
     }
 
     /// These words are for us. How long the service has been silent about earlier ones does not count for new ones.
@@ -2204,11 +2214,16 @@ impl Agent {
         (self.unheard, self.task.trouble, self.task.again) = (0, 0, None);
     }
 
-    /// What hangs may still answer, but it takes nobody's place any more. True if there was something.
+    /// What hangs may still answer, but it takes nobody's place any more; where one question at a time is to be paid for, it is given up. True if
+    /// there was something.
     fn let_hang(&mut self, after: Duration) -> bool {
         // one that can be heard thinking is not late
         let (ponders, heard) = (self.vision.ponders(), self.vision.lenient());
-        self.flights.values_mut().filter(|f| !f.quick && !f.think && !ponders && f.ahead.is_none() && !f.looks() && !f.got && !f.hedged && if heard { f.heard_of } else { f.t0 }.elapsed() > after).map(|f| f.hedged = true).count() > 0
+        let hangs = self.flights.values_mut().filter(|f| !f.quick && !f.think && !ponders && f.ahead.is_none() && !f.looks() && !f.got && !f.hedged && if heard { f.heard_of } else { f.t0 }.elapsed() > after).map(|f| f.hedged = true).count() > 0;
+        if hangs && self.cfg.provider.one_by_one() {
+            self.drop_for(SILENT, |f| f.hedged && !f.plain);
+        }
+        hangs
     }
 
     /// New words in a task that is going on, whoever they are meant for.
@@ -2592,11 +2607,12 @@ impl Agent {
     }
 
     /// What was still on its way when the question was asked is there now, such as a page that has loaded. The new picture is asked about at
-    /// once: the older answer still counts if it does something, and if it only wants to wait for this, nothing has been lost.
+    /// once: the older answer still counts if it does something, and if it only wants to wait for this, nothing has been lost. Where one question
+    /// at a time is to be paid for, that is done only if the older one cannot know better.
     fn ask_afresh(&mut self, now: Instant) {
         let asked = || self.flights.values().filter(|f| !f.quick && !f.plain);
         let busy = self.acting.is_some() || self.marking.is_some() || self.paused.is_some() || self.confirm.is_some() || self.look.is_some() || self.held.is_some();
-        if !self.cfg.provider.twice || busy || asked().count() > 2 || asked().any(|f| f.looks() || f.used || f.ahead.is_some()) {
+        if self.cfg.provider.api == crate::config::Api::OpenAi || busy || asked().count() > 2 || asked().any(|f| f.looks() || f.used || f.ahead.is_some()) {
             return;
         }
         let Some(newest) = asked().max_by_key(|f| f.t0) else { return };
@@ -2605,6 +2621,9 @@ impl Agent {
                 // here is what the last step was waiting for; an answer from before it came might do the same thing again
                 self.drop_flights(|f| !f.quick);
                 return self.ask("screen");
+            }
+            if self.cfg.provider.one_by_one() {
+                return;
             }
             self.flights.values_mut().for_each(|f| f.hedged = true);
             self.ask(AFRESH);
@@ -2654,7 +2673,9 @@ impl Agent {
         let (vision, tx) = (self.vision.clone(), self.tx.clone());
         let h = tokio::spawn(async move { vision.ask(ask, hold, |size, e| drop(tx.send(Ev::Model(id, size, e)))).await });
         let abort = (!lined).then(|| h.abort_handle());
-        self.flights.insert(id, Flight::new(why, basis, known, quick, abort));
+        let mut f = Flight::new(why, basis, known, quick, abort);
+        f.cancel = (lined && self.cfg.provider.one_by_one()).then(|| h.abort_handle());
+        self.flights.insert(id, f);
     }
 
     fn foreground(&self) -> u64 {

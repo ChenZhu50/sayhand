@@ -2306,7 +2306,7 @@ async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<
         follows: false,
         grip: Default::default(),
         search: false,
-        eager: false,
+        eager: None,
         short: false,
     };
     let tx = r.a.tx.clone();

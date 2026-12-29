@@ -268,8 +268,9 @@ pub struct Executor {
     pub grip: Grip,
     /// Typing into the search of the start menu, which begins to search while it is still opening.
     pub search: bool,
-    /// Whoever asks about the picture after a wait asks again as soon as something new is there, so nobody has to be patient here.
-    pub eager: bool,
+    /// Whoever asks about the picture after a wait asks again as soon as something new is there, so nobody has to be patient here: the first
+    /// change is waited for so long and no longer.
+    pub eager: Option<Duration>,
     /// Look early at what a step opens or loads.
     pub short: bool,
 }
@@ -752,7 +753,7 @@ impl Executor {
                 started.get_or_insert_with(Instant::now);
                 let (before, from) = (self.store.latest(), if self.follows { self.last_press } else { Instant::now() });
                 let s = Settle::after_a_step(self.settle.quiet, self.short);
-                self.rest(gen_, from, if self.eager { Settle { first: self.settle.first, ..s } } else { s })?;
+                self.rest(gen_, from, Settle { first: self.eager.unwrap_or(s.first), ..s })?;
                 Ok(before.zip(self.store.latest()).is_some_and(|(b, now)| self.store.differs(&b, &now, from)))
             }
             Action::OpenApp { name } => {
@@ -1156,7 +1157,7 @@ mod tests {
             follows: false,
             grip: Grip::default(),
             search: false,
-            eager: false,
+            eager: None,
             short,
         };
         let ((tx, jrx), (otx, rx)) = (channel(), channel());

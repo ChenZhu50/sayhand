@@ -61,6 +61,14 @@ async fn post_to(http: &reqwest::Client, strict: Option<String>, to: &Provider, 
     Ok(r)
 }
 
+/// The request ends with whoever waits for its answer, also while nothing has come of it yet.
+async fn wanted(by: &mpsc::UnboundedSender<Value>, went: impl Future<Output = Result<()>>) -> Result<()> {
+    tokio::select! {
+        r = went => r,
+        _ = by.closed() => Ok(()),
+    }
+}
+
 /// The message as the service is to get it.
 pub fn as_sent(message: &mut Value) {
     for part in parts(message).into_iter().flatten().filter_map(Value::as_object_mut) {
@@ -354,7 +362,7 @@ impl Line {
                     }
                     anyhow::Ok(())
                 };
-                if let Err(e) = went.await {
+                if let Err(e) = wanted(&tx, went).await {
                     let _ = tx.send(json!({"type": "error", "message": me.auth.redact(&format!("{e:#}"))}));
                 }
             });
@@ -385,7 +393,7 @@ impl Line {
                 }
                 anyhow::Ok(())
             };
-            if let Err(e) = went.await {
+            if let Err(e) = wanted(&tx, went).await {
                 let _ = tx.send(json!({"type": "error", "message": me.auth.redact(&format!("{e:#}"))}));
             }
         });
@@ -500,6 +508,30 @@ pub mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("no connection");
+    }
+
+    /// Whoever pays for every question must not pay for one that nobody waits for any more, even if nothing has come of it yet.
+    #[tokio::test]
+    async fn a_request_ends_with_whoever_waits_for_it() {
+        use tokio::io::AsyncReadExt;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut to = crate::config::Config::default().named("deepseek").unwrap();
+        to.url = format!("http://{}", server.local_addr().unwrap());
+        let dir = std::env::temp_dir().join(format!("sayhand-called-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = Line::telling_all(to, Auth::Key(crate::key::Key::fake("test")), Log::open(&dir, true).unwrap(), crate::vision::client().unwrap());
+        let number = connected(&line).await;
+        let answer = line.ask(number, json!({"model": "m", "input": [{"role": "user", "content": []}]}), None).unwrap();
+        let (mut s, _) = server.accept().await.unwrap();
+        let mut b = vec![];
+        while !String::from_utf8_lossy(&b).contains("\"m\"") {
+            assert!(s.read_buf(&mut b).await.unwrap() > 0);
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(100), s.read_buf(&mut b)).await.is_err(), "it waits for the answer");
+        drop(answer);
+        let end = tokio::time::timeout(Duration::from_secs(3), s.read_buf(&mut b)).await.expect("the request goes on");
+        assert!(matches!(end, Ok(0) | Err(_)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Answers one request after another with these statuses, and counts them.

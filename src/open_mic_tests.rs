@@ -1,13 +1,13 @@
 //! An open microphone without Live: what is sent and when, what the words lead to, and who has to agree before anything is done.
 use super::*;
-use crate::config::Api;
+use crate::config::{Api, Pace};
 use crate::transcriber::{Transcriber, tests as service};
 use crate::voice::{self, tests::noise};
 
 fn open(name: &str) -> Rig {
     let mut r = rig(name);
     r.a.hearing = Hearing::Open(Arc::new(Transcriber::new(service::to(Api::DeepSeek, "http://127.0.0.1:9/"), Key::fake("k")).unwrap()));
-    (r.a.cfg.provider.api, r.a.cfg.provider.ahead) = (Api::DeepSeek, true);
+    (r.a.cfg.provider.api, r.a.cfg.provider.pace, r.a.cfg.provider.ahead) = (Api::DeepSeek, Pace::Fast, true);
     // it has been listening for a while
     r.a.deaf_until -= Duration::from_secs(60);
     r
@@ -163,7 +163,7 @@ async fn nobody_has_paused_while_somebody_speaks() {
 /// The same with another model at work: with a ChatGPT plan, or one that the user has brought along.
 fn open_for(name: &str, api: Api) -> Rig {
     let mut r = open(name);
-    (r.a.cfg.provider.api, r.a.cfg.provider.ahead) = (api, false);
+    (r.a.cfg.provider.api, r.a.cfg.provider.pace, r.a.cfg.provider.ahead) = (api, Pace::Fast, false);
     r
 }
 
