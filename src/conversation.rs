@@ -30,6 +30,8 @@ const OLD: Duration = Duration::from_secs(55 * 60);
 const AGAIN: Duration = Duration::from_secs(5);
 const PING: Duration = Duration::from_secs(15);
 const NO_LIFE: Duration = Duration::from_secs(40);
+/// An answer that nobody reads any more counts as one that never ends when nothing has come of it for this long.
+const STUCK: Duration = Duration::from_secs(2);
 /// So many answers can still be gone on from, where all that was said is kept here.
 const KEPT: usize = 16;
 
@@ -86,6 +88,8 @@ struct State {
     failed: Option<Instant>,
     /// Questions whose answers are not complete yet.
     lanes: HashMap<String, mpsc::UnboundedSender<Value>>,
+    /// When something was last asked, or came of an answer.
+    stirred: Option<Instant>,
     /// The lane to try first: each in turn, so that what was said last on one of them stays there for a while.
     turn: usize,
     /// What was said up to each of the last answers and with it, where the other side does not remember it: every piece as it is sent.
@@ -144,6 +148,14 @@ impl Line {
         }
         if s.lanes.is_empty() && s.born.is_some_and(|b| b.elapsed() > OLD) {
             (s.out, s.born) = (None, None);
+        }
+        if self.single && s.lanes.values().any(|l| l.is_closed()) {
+            // nobody reads this answer any more. While something still comes of it, it is waited for; otherwise only a new connection is free
+            if s.stirred.is_none_or(|t| t.elapsed() > STUCK) {
+                (s.out, s.born) = (None, None);
+                s.lanes.clear();
+            }
+            return None;
         }
         s.out.as_ref().map(|_| s.number)
     }
@@ -222,7 +234,7 @@ impl Line {
             match m {
                 Message::Text(t) => {
                     if let Ok(v) = serde_json::from_str::<Value>(&t) {
-                        self.pass_on(v);
+                        self.pass_on(number, v);
                     }
                 }
                 Message::Close(c) => break c.map_or(Ok(()), |c| Err(anyhow::anyhow!("{} {}", c.code, c.reason))),
@@ -253,8 +265,12 @@ impl Line {
         }
     }
 
-    fn pass_on(&self, v: Value) {
+    fn pass_on(&self, number: u64, v: Value) {
         let (kind, mut s) = (v["type"].as_str().unwrap_or("").to_string(), self.state.lock().unwrap());
+        if s.number != number {
+            return; // from a connection that was given up; without names it would pass for the answer to a newer question
+        }
+        s.stirred = Some(Instant::now());
         // an error may come without a name; it can only be about the one question there is, or about all of them
         let lanes: Vec<String> = match v["stream_id"].as_str() {
             Some(l) => vec![l.into()],
@@ -365,6 +381,7 @@ impl Line {
         };
         let (tx, events) = mpsc::unbounded_channel();
         s.lanes.insert(lane.clone(), tx);
+        s.stirred = Some(Instant::now());
         drop(s);
         let b = body.as_object_mut().context("请求格式错误")?;
         b.insert("type".into(), json!("response.create"));
