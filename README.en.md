@@ -112,13 +112,14 @@ At published prices, "Normal" in the settings costs about half as much as "Fast"
 This project has no server and collects no data. Data goes from your PC directly to the provider you choose, under your account and that provider's terms:
 
 - **Every step:** a screenshot of one display, the text of the conversation and your preferences. Requests to OpenAI are sent with `store: false`; the provider's own retention rules still apply.
+- **After a task:** what you said during it and the steps that were taken (no screenshots), to write the history and preferences described below.
 - **Holding a key to talk:** only the sound while you hold it.
 - **Just talking, GPT:** the sound of the microphone for as long as the session is open; with `watch = true`, the screen as well.
 - **Just talking, DeepSeek:** any sound your PC takes for a voice, whoever is speaking, is sent for transcription. The last seven lines are used as text to decide whether the assistant was meant. The first sentence after a quiet minute is sent together with a screenshot, before it is known whether it was meant for the assistant; `ahead = false` prevents this.
 
 What stays on your PC:
 
-- **Preferences and history** are in `%USERPROFILE%\.sayhand`. The history holds what you said, the names of tasks, answers and the programs that were opened, but no screenshots and no typed text. It is deleted after 7 days, and the model reads it only when you ask about earlier work. What looks like a password, key or card number is left out; this works by patterns and cannot catch everything.
+- **Preferences and history** are in `%USERPROFILE%\.sayhand`. Preferences are what you want it to do from now on and what you told it to remember. The history is one sentence about each task, written by the model when the task is over; trifles are left out, and so are your own words, screenshots and typed text. It is deleted after 7 days, and the model reads it only when you ask about earlier work. Until that sentence is written (you may be offline just then), what it is written from lies in the same folder, and it is deleted afterwards. What looks like a password, key or card number is left out; this works by patterns and cannot catch everything.
 - **Logs** record only the length of speech and typed text by default, not the content. Screenshots are not written to disk.
 - **Keys and sign-ins** are encrypted for your Windows account with DPAPI and are never written to `settings.toml` or the logs.
 

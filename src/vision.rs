@@ -666,7 +666,7 @@ impl Vision {
         tokio::time::timeout(SECOND_LOOK, ask).await.map_err(|_| "too late".to_string())?.map_err(|e| self.auth.redact(&format!("{e:#}")))
     }
 
-    /// What the user wants to be different about their preferences from now on. `said`: their own words, and nothing else gets here, so nothing
+    /// What is to be different from now on about what is kept for good. `words`: what the user said, and nothing else gets here, so nothing
     /// that stands on the screen can ever be taken for a wish of theirs.
     /// `before`: what they said earlier, only to understand the rest.
     pub async fn wishes(&self, now: &str, before: &str, words: &str, hold: Hold) -> Result<Change, String> {
@@ -678,11 +678,12 @@ impl Vision {
 
     async fn wished(&self, text: String, hold: Hold) -> Result<Change> {
         let (m, openai) = (&self.provider, self.provider.api == Api::OpenAi);
+        let model = writer(m, &self.auth);
         // the plan answers in no other way than piece by piece
-        let mut body = json!({"model": m.model, "stream": true, "reasoning": {"effort": if openai { &m.effort } else { "none" }}, "tool_choice": "required",
+        let mut body = json!({"model": model, "stream": true, "reasoning": {"effort": "none"}, "tool_choice": "required",
             "instructions": self.prompts.note("remember", &[]), "tools": wish_tools(&self.prompts), "input": text});
         if openai {
-            (body["store"], body["service_tier"]) = (json!(false), json!(m.tier));
+            body["store"] = json!(false);
         }
         if let Some(p) = self.auth.plan() {
             p.fit(&mut body)?;
@@ -695,8 +696,7 @@ impl Vision {
                 }
             })
             .await?;
-        let tier = r["service_tier"].as_str().filter(|_| self.auth.plan().is_none()).unwrap_or(&m.tier);
-        self.book(hold, &m.model, "wishes", tier, &r);
+        self.book(hold, model, "wishes", "", &r);
         change.context("回答无法读取")
     }
 

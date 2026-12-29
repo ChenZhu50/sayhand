@@ -2446,7 +2446,7 @@ impl Rig {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
             while let Ok(e) = self._ev.try_recv() {
-                if matches!(e, Ev::Model(..) | Ev::Wishes(_) | Ev::Weighed(_)) {
+                if matches!(e, Ev::Model(..) | Ev::Weighed(_)) {
                     self.a.on(e);
                 }
             }

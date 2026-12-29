@@ -178,14 +178,17 @@ async fn what_came_of_it_is_written_down_once_it_is_over() {
     let m = Memory::at(&r.dir.join("kept"), 7);
     r.a.kept = Kept::new(Some(m.clone()));
     let places: Vec<(i32, i32)> = (1..=5).map(|n| (n * 100, 300)).collect();
-    let asked = own(&mut r, Places::Thousandths, vec![clicks(&places), calls(&[("done", json!({}))])], says("<think>嗯</think>三家报价填进了 报价.xlsx。")).await;
+    let asked = own(&mut r, Places::Thousandths, vec![clicks(&places), calls(&[("done", json!({}))]), calls(&[("change", json!({"remove": [], "add": []}))])], says("<think>嗯</think>三家报价填进了 报价.xlsx。")).await;
     r.type_in("把三家的报价填进表里");
     r.until("the end", |r| r.a.task.finished.is_some()).await;
     r.a.end_task("完成");
-    r.until("the note", |r| r.written().contains("\"note\"")).await;
+    r.until("the note", |r| !r.a.kept.pending()).await;
     let q = questions(&asked);
-    let (last, all) = (q.last().unwrap(), q.len());
-    assert_eq!((all, last["tools"].is_null()), (3, true), "a question of its own, without the conversation");
+    // two for the work, one about the user's words and one about what was done, in whichever order
+    let of = |what: &str| q.iter().filter(|q| q.to_string().contains(what)).collect::<Vec<_>>();
+    let ([last], [words]) = (&of("助手做的，按先后")[..], &of("用户刚才说的：")[..]) else { panic!("{q:?}") };
+    assert_eq!((q.len(), last["tools"].is_null()), (4, true), "a question of its own, without the conversation");
+    assert!(!words.to_string().contains("image") && !words.to_string().contains("click"), "{words}");
     assert!(last.to_string().contains("用户说的：把三家的报价填进表里") && !last.to_string().contains("image"), "{last}");
     let today = chrono::Local::now().date_naive();
     assert!(m.told(today, today, today).contains("三家报价填进了 报价.xlsx"), "{}\n{}", m.told(today, today, today), r.written());

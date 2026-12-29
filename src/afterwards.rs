@@ -1,7 +1,7 @@
-//! Once a task is over, one or two sentences are written about it, so that the user can come back to it some days later. The program itself
-//! records what was said and which programs were opened; what came of it all is for a model to say.
+//! Once a task is over, one sentence is written about it, so that the user can come back to it some days later, or none if nobody will ever
+//! ask about it again. That sentence is all that stays.
 //!
-//! That is done by a question of its own, in the background and in a conversation of its own, once nobody waits for anything any more. So
+//! It is done by a question of its own, in the background and in a conversation of its own, once nobody waits for anything any more. So
 //! the model at work never has to think of it, and it costs next to nothing: there are no pictures in it.
 //!
 //! What the user has typed or had typed is never in it, only how much it was. What they want from now on is not taken from here either: that
@@ -9,29 +9,35 @@
 use crate::action::Action;
 use crate::auth::Auth;
 use crate::config::{Api, OPENAI_URL, Provider};
-use crate::memory::hide;
+use crate::memory::{both_ends, hide};
 use crate::prompts::Prompts;
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Less than that is said by the record already.
-const WORTH: usize = 5;
-/// So many of the steps are told, the last ones, and so much of every text.
+/// So many of the steps and texts are told, the last ones, and so much of every one and of what was said.
 const STEPS: usize = 60;
-const TEXT: usize = 400;
+const TEXTS: usize = 12;
+const TEXT: usize = 300;
+const SAID: usize = 600;
 /// The longest note, in characters. It is asked for less, but nobody counts exactly.
-const NOTE: usize = 160;
+const NOTE: usize = 120;
+const TIME: &str = "%Y-%m-%d %H:%M";
 /// Asked with a key at OpenAI itself, this one is quick, cheap and good enough.
 const SMALL: &str = "gpt-6-luna";
 
 /// A task that is over.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Over {
+    pub from: String,
+    pub to: String,
+    pub name: Option<String>,
     pub said: String,
     /// The steps that were carried out, in words.
     pub steps: Vec<String>,
     /// What the model has noted or answered.
     pub texts: Vec<String>,
-    pub ending: &'static str,
+    pub ending: String,
 }
 
 /// A step in words, without places. `pressed`: what the model said it was. None: it is of no interest later.
@@ -65,19 +71,38 @@ fn together(steps: &[String]) -> Vec<String> {
 }
 
 impl Over {
-    /// There is more to say than the record does.
-    pub fn worth_a_note(&self) -> bool {
-        self.steps.len() >= WORTH && !self.said.trim().is_empty()
+    /// What is left of it until the sentence is written: no more than is needed for that, and no passwords.
+    pub fn new(from: DateTime<Local>, to: DateTime<Local>, name: Option<&str>, said: &str, steps: Vec<String>, texts: Vec<String>, ending: &str) -> Self {
+        let cut = |s: &str, most| both_ends(&hide(s.trim()), most);
+        let steps = together(&steps);
+        let left = steps.len().saturating_sub(STEPS);
+        let before = (left > 0).then(|| format!("（前面还有 {left} 步）"));
+        Self {
+            from: from.format(TIME).to_string(),
+            to: to.format(TIME).to_string(),
+            name: name.map(hide),
+            said: cut(said, SAID),
+            steps: before.into_iter().chain(steps[left..].iter().map(|s| cut(s, TEXT))).collect(),
+            texts: texts[texts.len().saturating_sub(TEXTS)..].iter().map(|s| cut(s, TEXT)).collect(),
+            ending: ending.into(),
+        }
+    }
+
+    /// The day on which it was over.
+    pub fn day(&self) -> Option<NaiveDate> {
+        Some(NaiveDateTime::parse_from_str(&self.to, TIME).ok()?.date())
     }
 
     fn told(&self) -> String {
-        let cut = |s: &str| hide(&s.chars().take(TEXT).collect::<String>()).replace('\n', " / ");
-        let steps = together(&self.steps);
-        let left = steps.len().saturating_sub(STEPS);
-        let mut out = format!("用户说的：{}\n", cut(&self.said));
-        out += &format!("助手做的，按先后：{}{}\n", if left > 0 { format!("（前面还有 {left} 步）") } else { String::new() }, steps[left..].iter().map(|s| cut(s)).collect::<Vec<_>>().join("；"));
+        let all = |t: &[String]| t.join("；").replace('\n', " / ");
+        let mut out = String::new();
+        if let Some(n) = &self.name {
+            out += &format!("助手叫它：{n}\n");
+        }
+        out += &format!("用户说的：{}\n", self.said.replace('\n', " / "));
+        out += &format!("助手做的，按先后：{}\n", if self.steps.is_empty() { "没有动电脑".into() } else { all(&self.steps) });
         if !self.texts.is_empty() {
-            out += &format!("助手记下、回答过的：{}\n", self.texts.iter().map(|s| cut(s)).collect::<Vec<_>>().join("；"));
+            out += &format!("助手记下、回答过的：{}\n", all(&self.texts));
         }
         out + &format!("最后：{}", self.ending)
     }
@@ -123,23 +148,26 @@ mod tests {
             Action::Hotkey { keys: "ctrl+s".into() },
             Action::Move { x: 1, y: 1 },
         ];
-        Over { said: "把三家报价填进表里，密码是 hunter2".into(), steps: acts.iter().filter_map(|a| step(a, None)).collect(), texts: vec!["存成了 报价.xlsx\n还差第三家".into()], ending: "It was not finished." }
+        let now = Local::now();
+        let steps = acts.iter().filter_map(|a| step(a, None)).collect();
+        Over::new(now, now, None, "把三家报价填进表里，密码是 hunter2", steps, vec!["存成了 报价.xlsx\n还差第三家".into()], "It was not finished.")
     }
 
     #[test]
     fn what_is_told_of_a_task() {
-        let t = over().told();
-        assert_eq!(t, "用户说的：把三家报价填进表里，密码是 [不记]\n助手做的，按先后：opened Excel；click (2 times)；typed 8 characters；pressed ctrl+s\n助手记下、回答过的：存成了 报价.xlsx / 还差第三家\n最后：It was not finished.");
+        let t = over();
+        let told = "用户说的：把三家报价填进表里，密码是 [不记]\n助手做的，按先后：opened Excel；click (2 times)；typed 8 characters；pressed ctrl+s\n助手记下、回答过的：存成了 报价.xlsx / 还差第三家\n最后：It was not finished.";
+        assert_eq!(t.told(), told);
+        assert_eq!(Over { name: Some("填报价".into()), ..t.clone() }.told(), format!("助手叫它：填报价\n{told}"));
+        assert_eq!(t.day(), Some(Local::now().date_naive()));
         assert_eq!(step(&Action::Click { x: 1, y: 1 }, Some("保存按钮")).unwrap(), "click: 保存按钮");
-        let many = Over { steps: (0..200).map(|n| format!("opened {n}")).collect(), ..over() }.told();
-        assert!(many.contains("（前面还有 140 步）opened 140；") && many.contains("opened 199"), "{many}");
-    }
-
-    #[test]
-    fn a_short_task_says_it_all() {
-        assert!(over().worth_a_note());
-        assert!(!Over { steps: vec!["opened Excel".into(); 4], ..over() }.worth_a_note());
-        assert!(!Over { said: " ".into(), ..over() }.worth_a_note());
+        // a long one: what was said at the end counts as much as the beginning, and of the rest the newest
+        let now = Local::now();
+        let many = |what: &str| (0..200).map(|n| format!("{what} {n}")).collect::<Vec<_>>();
+        let long = Over::new(now, now, None, &format!("开头{}结尾", "很长".repeat(900)), many("opened"), many("第"), "").told();
+        assert!(long.contains("开头") && long.contains("结尾") && long.contains("（前面还有 140 步）；opened 140；") && long.contains("opened 199"), "{long}");
+        assert!(long.contains("第 199") && !long.contains("第 187") && long.chars().count() < 2000, "{long}");
+        assert!(Over::new(now, now, None, "你好", vec![], vec!["你好！".into()], "").told().contains("没有动电脑"));
     }
 
     #[test]
@@ -152,7 +180,7 @@ mod tests {
         assert_eq!(writer(&other, &key), openai.model);
         for api in [Api::OpenAi, Api::DeepSeek] {
             let q = over().question(&Prompts::of(api), &Provider { api, ..openai.clone() }, &key);
-            assert!(q["instructions"].as_str().unwrap().contains("80 个字") && q.get("tools").is_none());
+            assert!(q["instructions"].as_str().unwrap().contains("50 个字") && q.get("tools").is_none());
             assert_eq!(q.get("store").is_some(), api == Api::OpenAi);
             assert!(!q.to_string().contains("12000"), "what was typed stays here");
         }

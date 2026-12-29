@@ -37,7 +37,7 @@ pub use push_to_talk::Hearing;
 use push_to_talk::{Talk, Unwritten};
 #[path = "kept.rs"]
 mod kept;
-use kept::{Kept, Wishes};
+use kept::Kept;
 #[path = "open_mic.rs"]
 mod open_mic;
 pub use open_mic::Meant;
@@ -198,8 +198,6 @@ pub enum Ev {
     Clear(u64, usize, Result<bool, String>),
     /// Whether what was said into the open microphone is meant for us.
     Meant(Meant),
-    /// What the user wants to be different about their preferences.
-    Wishes(Wishes),
     Weighed(Weighed),
     Typed(crate::console_input::Typed),
     /// The program goes on without this agent: with other settings, or not at all.
@@ -1191,6 +1189,8 @@ impl Agent {
         if self.opts.autostart {
             self.open_session();
         }
+        // what was left when the program was closed the last time
+        self.write_up();
         let ctrl_c = tokio::signal::ctrl_c();
         tokio::pin!(ctrl_c);
         // Windows allows a few seconds for this, enough to let go of everything and book the costs
@@ -1208,7 +1208,7 @@ impl Agent {
                     if let Some(max) = self.opts.once {
                         let idle = self.flights.is_empty() && self.acting.is_none() && self.look.is_none() && !self.listening() && self.put_off.is_none() && !self.kept.pending() && self.task.touched.elapsed() > Duration::from_secs(4);
                         let over = self.wav_ended.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) && idle && self.confirm.is_none();
-                        if over || t0.elapsed() > max || (self.session.is_none() && t0.elapsed() > Duration::from_secs(1)) {
+                        if over || t0.elapsed() > max || (self.session.is_none() && !self.kept.pending() && t0.elapsed() > Duration::from_secs(1)) {
                             break;
                         }
                     }
@@ -1223,6 +1223,7 @@ impl Agent {
             }
         }
         self.drop_work();
+        self.kept.leaves();
         let task = std::mem::replace(&mut self.task, Task::new(0, false));
         if task.engaged {
             self.remember(task, false);
@@ -1270,7 +1271,6 @@ impl Agent {
             Ev::SoFar(id, words) => self.on_so_far(id, words),
             Ev::Clear(id, len, clear) => self.on_clear(id, len, clear),
             Ev::Meant(m) => self.on_meant(m),
-            Ev::Wishes(w) => self.on_wishes(w),
             Ev::Weighed(w) => self.on_weighed(w),
             Ev::Typed(t) => self.on_typed(t),
             Ev::Leave => {}
@@ -3815,6 +3815,7 @@ impl Agent {
         (task.back, task.waiting) = (vec![], None);
         let ending = if task.finished.is_some() { FINISHED } else if stopped { STOPPED } else { "It was not finished." };
         self.put_on_record(&task, (task.heard.len(), task.steps.len()), ending);
+        self.kept.known();
         self.past.push_back(Past { at: Instant::now(), task, ending });
         if self.past.len() > EARLIER {
             self.past.pop_front();
