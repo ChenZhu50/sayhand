@@ -2,6 +2,9 @@
 //! an answer can be gone on from only as long as this connection lives. Several questions can be under way at a time, each on a lane of
 //! its own; the newest answer of a lane is the one that can be gone on from.
 //!
+//! With a ChatGPT plan lanes cannot be named. Then there is one without a name: one question after another, and each answer, whether somebody
+//! still wants it or not, takes the place of the one before.
+//!
 //! DeepSeek has nothing like that: it remembers nothing, and there is no connection to keep. There every question is a request of its own
 //! that brings along everything said before it, which is kept here. For everybody else this looks like a connection that never breaks.
 use crate::auth::Auth;
@@ -97,6 +100,8 @@ pub struct Line {
     log: Log,
     /// Set for a service that remembers nothing.
     http: Option<(reqwest::Client, Provider)>,
+    /// There is only the lane without a name.
+    single: bool,
     state: Arc<Mutex<State>>,
 }
 
@@ -114,12 +119,21 @@ fn last(kind: &str) -> bool {
 impl Line {
     /// `url`: the address for ordinary requests.
     pub fn new(url: &str, auth: Auth, log: Log) -> Self {
-        Self { url: url.replacen("http", "ws", 1), auth, log, http: None, state: Arc::default() }
+        Self { url: url.replacen("http", "ws", 1), auth, log, http: None, single: false, state: Arc::default() }
+    }
+
+    /// Without names for the lanes, if that is so.
+    pub fn on_one_lane(self, single: bool) -> Self {
+        Self { single: single && self.http.is_none(), ..self }
+    }
+
+    pub fn one_lane(&self) -> bool {
+        self.single
     }
 
     /// For a service that remembers nothing.
     pub fn telling_all(to: Provider, auth: Auth, log: Log, http: reqwest::Client) -> Self {
-        Self { url: String::new(), auth, log, http: Some((http, to)), state: Arc::default() }
+        Self { url: String::new(), auth, log, http: Some((http, to)), single: false, state: Arc::default() }
     }
 
     /// The number of the connection, if there is one that can be used now.
@@ -335,17 +349,28 @@ impl Line {
         }
         let mut s = self.state.lock().unwrap();
         let out = s.out.clone().filter(|_| s.number == number).context("长连接已断开")?;
-        let mut lanes = (s.turn..s.turn + LANES).map(|i| (i, format!("lane-{}", i % LANES)));
-        let Some((i, lane)) = lanes.find(|(_, l)| !s.lanes.contains_key(l) && not != Some(l)) else {
-            bail!("并发请求过多");
+        let lane = if self.single {
+            // what comes back does not say which question it answers
+            if !s.lanes.is_empty() {
+                bail!("上一个请求还没有结束");
+            }
+            String::new()
+        } else {
+            let mut lanes = (s.turn..s.turn + LANES).map(|i| (i, format!("lane-{}", i % LANES)));
+            let Some((i, lane)) = lanes.find(|(_, l)| !s.lanes.contains_key(l) && not != Some(l)) else {
+                bail!("并发请求过多");
+            };
+            s.turn = (i + 1) % LANES;
+            lane
         };
-        s.turn = (i + 1) % LANES;
         let (tx, events) = mpsc::unbounded_channel();
         s.lanes.insert(lane.clone(), tx);
         drop(s);
         let b = body.as_object_mut().context("请求格式错误")?;
         b.insert("type".into(), json!("response.create"));
-        b.insert("stream_id".into(), json!(lane));
+        if !self.single {
+            b.insert("stream_id".into(), json!(lane));
+        }
         b.remove("stream");
         // the other side keeps the conversation itself and does not know the field
         b.get_mut("input").and_then(Value::as_array_mut).into_iter().flatten().for_each(as_sent);
@@ -388,7 +413,9 @@ pub mod tests {
                             let Some(events) = events else { return drop(back.send(None)) };
                             for (ms, mut e) in events {
                                 tokio::time::sleep(Duration::from_millis(ms)).await;
-                                e["stream_id"] = lane.clone();
+                                if !lane.is_null() {
+                                    e["stream_id"] = lane.clone();
+                                }
                                 let _ = back.send(Some(e.to_string()));
                             }
                         });
@@ -478,6 +505,23 @@ pub mod tests {
         let mut kept = result.clone();
         as_kept(&mut kept);
         assert_eq!(kept, result);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn without_names_one_question_follows_the_other() {
+        let dir = std::env::temp_dir().join(format!("sayhand-one-lane-{}", std::process::id()));
+        let (url, mut got) = stand_in(|q| Some(vec![(30, json!({"type": "response.created"})), (0, json!({"type": "response.completed", "n": q["input"]}))])).await;
+        let l = Line::new(&url, Auth::Key(crate::key::Key::fake("test")), Log::open(&dir, true).unwrap()).on_one_lane(true);
+        let n = connected(&l).await;
+        for i in 1..=2 {
+            let mut a = l.ask(n, json!({"input": i}), Some("")).unwrap();
+            assert!(l.ask(n, json!({"input": 9}), None).is_err(), "nobody could tell the answers apart");
+            assert_eq!(a.events.recv().await.unwrap()["type"], "response.created");
+            assert_eq!(a.events.recv().await.unwrap()["n"], i);
+            assert!(a.events.recv().await.is_none());
+            assert!(got.recv().await.unwrap().get("stream_id").is_none(), "the plan turns that down");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
