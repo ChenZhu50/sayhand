@@ -125,6 +125,30 @@ fn sum_up(path: &Path, today: &str) -> Result<()> {
     Ok(std::fs::rename(&part, path)?)
 }
 
+/// What the file says was spent: (today, whole ledger). Whoever only wants to show it does not have to open the ledger.
+pub fn read(path: &Path) -> (f64, f64) {
+    let (day, mut spent_today, mut total) = (today(), 0.0, 0.0);
+    for v in std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let usd = v["usd"].as_f64().unwrap_or(0.0);
+        total += usd;
+        if v["at"].as_str().is_some_and(|a| a.starts_with(&day)) {
+            spent_today += usd;
+        }
+    }
+    (spent_today, total)
+}
+
+impl Inner {
+    /// On another day nothing has been spent yet. Asked before every look at a limit: once it is reached, nothing is booked any more.
+    fn new_day(&mut self) {
+        let day = today();
+        if self.day != day {
+            self.day = day;
+            self.today = 0.0;
+        }
+    }
+}
+
 impl Ledger {
     pub fn open(path: &Path, budget: Budget, price: Price) -> Result<Self> {
         let day = today();
@@ -132,16 +156,7 @@ impl Ledger {
             // it only takes more space if this does not work
             let _ = sum_up(path, &day);
         }
-        let (mut total, mut spent_today) = (0.0, 0.0);
-        if let Ok(s) = std::fs::read_to_string(path) {
-            for v in s.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
-                let usd = v["usd"].as_f64().unwrap_or(0.0);
-                total += usd;
-                if v["at"].as_str().is_some_and(|a| a.starts_with(&day)) {
-                    spent_today += usd;
-                }
-            }
-        }
+        let (spent_today, total) = read(path);
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         let inner = Inner { file, total, today: spent_today, day, held: 0.0, run: 0.0, by: HashMap::new(), worth: 0.0 };
         Ok(Self { inner: Arc::new(Mutex::new(inner)), budget, price, plan: false })
@@ -154,11 +169,7 @@ impl Ledger {
 
     pub fn charge(&self, kind: &str, usd: f64, info: Value) {
         let mut i = self.inner.lock().unwrap();
-        let day = today();
-        if i.day != day {
-            i.day = day;
-            i.today = 0.0;
-        }
+        i.new_day();
         i.total += usd;
         i.today += usd;
         i.run += usd;
@@ -172,6 +183,7 @@ impl Ledger {
     pub fn hold(&self, model: &str, tier: &str, images: usize) -> Option<Hold> {
         let est = if self.plan { 0.0 } else { estimate(model, &self.price, tier, images) };
         let mut i = self.inner.lock().unwrap();
+        i.new_day();
         let over = |limit: f64, spent: f64| limit > 0.0 && spent + i.held + est > limit;
         if over(self.budget.daily_usd, i.today) || over(self.budget.total_usd, i.total) {
             return None;
@@ -182,7 +194,8 @@ impl Ledger {
     }
 
     pub fn exhausted(&self) -> bool {
-        let i = self.inner.lock().unwrap();
+        let mut i = self.inner.lock().unwrap();
+        i.new_day();
         let b = &self.budget;
         (b.daily_usd > 0.0 && i.today >= b.daily_usd) || (b.total_usd > 0.0 && i.total >= b.total_usd)
     }
@@ -280,6 +293,21 @@ mod tests {
     }
 
     #[test]
+    fn the_limit_of_a_day_ends_with_the_day() {
+        let p = std::env::temp_dir().join(format!("sayhand-ledger-day-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let l = Ledger::open(&p, Budget { daily_usd: 1.0, total_usd: 0.0 }, Price::default()).unwrap();
+        l.charge("listener", 1.0, json!({}));
+        assert!(l.exhausted() && l.hold("gpt-6.1-terra", "fast", 1).is_none());
+        l.inner.lock().unwrap().day = "2026-01-01".into();
+        assert!(!l.exhausted(), "nothing was booked since");
+        l.inner.lock().unwrap().today = 1.0;
+        l.inner.lock().unwrap().day = "2026-01-01".into();
+        assert!(l.hold("gpt-6.1-terra", "fast", 1).is_some());
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
     fn requests_on_the_plan_cost_nothing_but_are_written_down() {
         let p = std::env::temp_dir().join(format!("sayhand-ledger-plan-{}.jsonl", std::process::id()));
         let _ = std::fs::remove_file(&p);
@@ -306,6 +334,7 @@ mod tests {
         let l = open();
         assert!(sum_up(&p, &today()).is_err(), "somebody is writing to it");
         assert_eq!((l.spent(), std::fs::read_to_string(&p).unwrap()), ((0.0, 2.0, 3.75), text));
+        assert_eq!(read(&p), (2.0, 3.75), "while it is open, too");
         drop(l);
         for _ in 0..2 {
             sum_up(&p, &today()).unwrap();

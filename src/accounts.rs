@@ -5,10 +5,11 @@ use crate::key::{Key, Safe};
 use crate::memory::{self, Memory};
 use crate::prompts::{Home, read_text, write_text};
 use crate::ui::t;
-use crate::{chatgpt, keys};
+use crate::{chatgpt, keys, ledger};
 use anyhow::{Context, Result, anyhow};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::Duration;
 
 /// The accounts, as the page of the window calls them.
@@ -170,6 +171,11 @@ fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
         ("mic", _) => line("audio", "microphone", value),
         ("mode", "key" | "open") => talk(value == "open", cfg),
         ("key", _) if keys::to_hold(value).is_some() => line("hotkeys", "talk", value),
+        // USD a day; 0: as much as it takes
+        ("limit", _) => {
+            let usd = value.parse::<f64>().ok().filter(|u| *u == 0.0 || (0.01..1e6).contains(u))?;
+            vec![("budget".into(), "daily_usd", format!("{usd:.2}"))]
+        }
         _ => return None,
     })
 }
@@ -340,6 +346,13 @@ impl Accounts {
         Ok(())
     }
 
+    /// What was spent with all API keys together, by our own estimate, and the limit per day; 0: there is none. A ChatGPT plan costs nothing here.
+    pub fn spent(&self) -> Value {
+        let cfg = self.config();
+        let (today, total) = ledger::read(&Path::new(&cfg.log.dir).join("costs.jsonl"));
+        json!({"today": usd(today), "total": usd(total), "limit": cfg.budget.daily_usd})
+    }
+
     /// What is left on the DeepSeek account; None: not known.
     pub async fn balance(&self) -> Option<String> {
         let cfg = self.config();
@@ -347,6 +360,11 @@ impl Accounts {
         let r = client().ok()?.get(p.at("user/balance")).header("authorization", cfg.key(&p.key_env).ok()?.bearer()).send().await.ok()?;
         left(&serde_json::from_str(&r.text().await.ok()?).ok()?)
     }
+}
+
+/// A cheap model moves nothing in the first two places.
+fn usd(spent: f64) -> String {
+    if spent > 0.0 && spent < 0.1 { format!("${spent:.4}") } else { format!("${spent:.2}") }
 }
 
 const NO_HOME: &str = "USERPROFILE?";
@@ -443,6 +461,27 @@ mod tests {
         let s = a.state(&mics);
         assert_eq!((&s["use"], &s["lang"], &s["talk"]["mode"], &s["talk"]["mic"], &s["rows"][1]["value"]), (&json!("deepseek"), &json!("en"), &json!("key"), &json!(""), &json!("fast")));
         assert!(a.set("nothing", "x").is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_page_shows_what_was_spent_and_sets_the_limit() {
+        let folder = std::env::temp_dir().join(format!("sayhand-spent-{}", std::process::id()));
+        let a = Accounts(Home(folder.clone()));
+        a.0.prepare().unwrap();
+        assert_eq!(a.spent(), json!({"today": "$0.00", "total": "$0.00", "limit": 0.0}), "nothing yet");
+        std::fs::create_dir_all(folder.join("logs")).unwrap();
+        let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
+        let lines = [json!({"at": "2026-01-01", "kind": "day", "usd": 1.5, "entries": 9}), json!({"at": now, "kind": "listener", "usd": 0.0123, "info": {}})];
+        std::fs::write(folder.join("logs/costs.jsonl"), lines.map(|l| format!("{l}\n")).concat()).unwrap();
+        a.set("limit", "2.5").unwrap();
+        assert_eq!(a.spent(), json!({"today": "$0.0123", "total": "$1.51", "limit": 2.5}));
+        for wrong in ["", "-1", "0.001", "NaN", "inf", "five"] {
+            assert!(a.set("limit", wrong).is_err(), "{wrong}");
+        }
+        assert_eq!(a.spent()["limit"], 2.5);
+        a.set("limit", "0").unwrap();
+        assert_eq!(a.spent()["limit"], 0.0);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

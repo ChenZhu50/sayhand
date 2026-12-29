@@ -456,6 +456,10 @@ impl Window {
                 let app = self.app.clone();
                 self.later(async move { json!({"say": "balance", "text": app.accounts().balance().await.unwrap_or_default()}) });
             }
+            "spent" => {
+                let app = self.app.clone();
+                self.later(async move { json!({"say": "spent", "spent": app.accounts().spent()}) });
+            }
             "paste" => {
                 if let Some(text) = clipboard(self.hwnd).filter(|t| !t.is_empty()) {
                     self.say(&json!({"say": "pasted", "text": text}));

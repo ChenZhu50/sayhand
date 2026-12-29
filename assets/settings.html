@@ -50,6 +50,13 @@ main.back>:not(header){--from:-18px}
 .close .thumb{height:34px}
 .close .seg:active .thumb{height:32px}
 .row.dim>*{opacity:.32}
+/* the title of a group of rows */
+.head{display:flex;align-items:center;gap:6px;height:32px;margin-top:14px;font-size:13px;color:var(--sub);flex:none}
+.head h2{margin:0;font-size:13px;font-weight:600}
+.head .txt{margin-left:auto;font-size:13px;text-decoration:underline;text-underline-offset:3px}
+.info{position:relative;display:grid;place-items:center;width:24px;height:24px;margin-left:-4px;cursor:default}
+.info .tip{position:absolute;z-index:3;left:-60px;bottom:26px;width:max-content;max-width:300px;padding:9px 12px;border-radius:10px;background:var(--btn);color:#fff;font-size:13px;line-height:1.5;text-align:left;pointer-events:none;opacity:0;transition:opacity .15s}
+.info:hover .tip,.info:focus-visible .tip{opacity:1}
 .row>:first-child{flex:none}
 .row .fill{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .note{flex:1;min-width:0;text-align:right;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -158,6 +165,8 @@ const WORDS = {
   zh: {
     plan: "ChatGPT 订阅", switchPlan: "更换账号或工作区", next: "继续", skip: "跳过", start: "开始", back: "返回", done: "完成", cancel: "取消", later: "稍后",
     connect: "连接", connecting: "正在连接…", connected: "已连接", connectTitle: "连接账号", getKey: "获取 API Key", paste: "粘贴", privacy: "隐私", browser: "在浏览器中继续", plango: "使用 ChatGPT 继续", planok: "已连接 ChatGPT 订阅", usage: "管理用量", swap: "更换 API Key", cut: "断开连接", out: "退出登录", balance: "余额",
+    used: "用量", web: "去官网查看", cost: "API 花费", today: "今日", total: "累计", limit: "每日上限", nolimit: "无限", bill: "查看账单", save: "保存", unlimit: "改回无限",
+    guess: (both, bill) => "按公开价格估算" + (both ? "，含 OpenAI 和 DeepSeek" : "") + (bill ? "，准确金额请看账单" : ""),
     model: "模型", speed: "速度", normal: "普通", quick: "快速", pointer: "鼠标速度", slow: "慢", fast: "快", language: "语言", prefs: "偏好", account: "账号", reset: "恢复默认", resetSure: "恢复默认设置？", restore: "恢复", restored: "已恢复", agent: "让 AI 帮你改", copied: "已复制",
     mic: "麦克风", mics: "系统默认", nomic: "没有麦克风", quiet: "没有声音", way: "说话方式", key: "按住说话", open: "直接说话", hot: "快捷键", press: "按下想用的键", badkey: "这个键不能用", hears: "语音识别", off: "关闭",
     tryKey: (k) => ["按住 ", k, " 说话"], tryOpen: "直接说话", add: "添加", drop: "删除", clearPrefs: "清空偏好", clearLog: "清空使用记录", sureP: "清空偏好？", sureL: "清空使用记录？", clear: "清空", cleared: "已清空",
@@ -167,6 +176,8 @@ const WORDS = {
   en: {
     plan: "ChatGPT plan", switchPlan: "Switch account or workspace", next: "Continue", skip: "Skip", start: "Start", back: "Back", done: "Done", cancel: "Cancel", later: "Later",
     connect: "Connect", connecting: "Connecting…", connected: "Connected", connectTitle: "Connect an account", getKey: "Get an API key", paste: "Paste", privacy: "Privacy", browser: "Continue in your browser", plango: "Continue with ChatGPT", planok: "ChatGPT plan connected", usage: "Manage usage", swap: "Change API key", cut: "Disconnect", out: "Sign out", balance: "Balance",
+    used: "Usage", web: "View online", cost: "API cost", today: "Today", total: "Total", limit: "Daily limit", nolimit: "None", bill: "View bill", save: "Save", unlimit: "Remove the limit",
+    guess: (both, bill) => "Estimated at published prices" + (both ? ", OpenAI and DeepSeek together" : "") + (bill ? ". The bill has the exact amount" : ""),
     model: "Model", speed: "Speed", normal: "Normal", quick: "Fast", pointer: "Pointer speed", slow: "Slow", fast: "Fast", language: "Language", prefs: "Preferences", account: "Account", reset: "Restore defaults", resetSure: "Restore defaults?", restore: "Restore", restored: "Restored", agent: "Let your AI change it", copied: "Copied",
     mic: "Microphone", mics: "System default", nomic: "No microphone", quiet: "No sound", way: "How to talk", key: "Hold to talk", open: "Just talk", hot: "Shortcut", press: "Press a key", badkey: "This key can’t be used", hears: "Speech recognition", off: "Off",
     tryKey: (k) => ["Hold ", k, " and talk"], tryOpen: "Just talk", add: "Add", drop: "Delete", clearPrefs: "Clear preferences", clearLog: "Clear history", sureP: "Clear preferences?", sureL: "Clear history?", clear: "Clear", cleared: "Cleared",
@@ -180,6 +191,7 @@ const ICON = {
   on: line("M3.5 9.5 7.5 13.5 14.5 5", "#22252d", 18, 'class="tick" stroke-width="2"'),
   drop: line("M5 5l8 8M13 5l-8 8", "currentColor", 16),
   down: line("M4 7l5 5 5-5", "#646771", 16),
+  info: line("M9 8.2v4.3M9 5.4v.1M9 1.8a7.2 7.2 0 1 0 0 14.4A7.2 7.2 0 0 0 9 1.8", "currentColor", 16),
 };
 const TILE = {
   key: '<svg aria-hidden="true" width="64" height="46" viewBox="0 0 64 46" fill="none" stroke="currentColor" stroke-width="1.6"><g class="wave held" fill="currentColor" stroke="none"><rect x="21" y="2" width="3" height="12" rx="1.5"/><rect x="27" y="0" width="3" height="16" rx="1.5" style="animation-delay:.08s"/><rect x="33" y="2" width="3" height="12" rx="1.5" style="animation-delay:.16s"/><rect x="39" y="4" width="3" height="8" rx="1.5" style="animation-delay:.24s"/></g><path d="M16 32v7a5 5 0 0 0 5 5h22a5 5 0 0 0 5-5v-7" opacity=".45"/><rect class="cap" x="16" y="21" width="32" height="18" rx="5"/></svg>',
@@ -192,9 +204,9 @@ const tell = (what, more) => host && host.postMessage({ do: what, ...more });
 // What the program says. lang: zh, en. rows: the switches on the first page, [{ id, name, value, options: [[value, name], …] }], name and options are keys of WORDS or shown as they are.
 // page: the one to begin with, if there is one. talk: { mode: key | open, needs: the account without which it cannot be open, key: "f8", name: "F8", mic: "", mics: ["…"] }. prefs: { lines: ["…"], most, log }: most is how long all of it may be; log: there is something to clear.
 let state = null;
-// Where the user is. page: hello, first, mic, talk, ready, home, account, key, login, linked, voice, prefs. from: where "back" leads. who: the account being connected. pick: the list of microphones is open.
+// Where the user is. page: hello, first, mic, talk, ready, home, account, key, login, linked, voice, prefs, limit. from: where "back" leads. who: the account being connected. pick: the list of microphones is open.
 let view = { page: "", from: "first", who: "deepseek", look: "", pick: false, setup: false, busy: false, wrong: "", sure: "", said: "", grab: false, grabbed: "" };
-let balance = "", heard = 0, fresh = "", hearing = false;
+let balance = "", spent = null, heard = 0, fresh = "", hearing = false;
 
 const w = (k) => WORDS[state.lang][k] ?? k;
 const name = (who) => (who === "plan" ? w("plan") : NAMES[who]);
@@ -275,6 +287,20 @@ const langs = () => ({ id: "lang", name: "language", value: state.lang, options:
 
 // Where the ball is on each page: how large, how far down its middle. 0: not there.
 const BALL = { hello: [264, 226], first: [128, 112], mic: [172, 142], talk: [104, 100], ready: [264, 226], home: [108, 78] };
+
+const head = (title, ...more) => el("div", { class: "head" }, el("h2", {}, title), ...more);
+
+// What the API keys have cost, all of them together, as the limit counts them. mine: the page of GPT.
+function costs(mine) {
+  if (!state.acc.api && !state.acc.deepseek) return [];
+  const bill = mine && state.acc.api, tip = w("guess")(state.acc.api && state.acc.deepseek, bill);
+  const row = (k) => el("div", { class: "row" }, el("span", { class: "fill" }, w(k)), el("span", { class: "note" }, spent ? spent[k] : ""));
+  return [
+    head(w("cost"), el("button", { class: "info", id: "info", "aria-label": tip }, icon("info"), el("span", { class: "tip", "aria-hidden": "true" }, tip)), bill && text(w("bill"), () => tell("open", { what: "pay-api" }), { id: "bill" })),
+    el("div", { class: "rows close" }, row("today"), row("total"),
+      el("button", { class: "row", id: "limit", disabled: !spent, onclick: () => move({ page: "limit", key: spent.limit ? String(spent.limit) : "" }) }, el("span", {}, w("limit")), el("span", { class: "note" }, !spent ? "" : spent.limit ? "$" + spent.limit.toFixed(2) : w("nolimit")), icon("more"))),
+  ];
+}
 
 const PAGES = {
   hello: () => [
@@ -372,15 +398,18 @@ const PAGES = {
     const mine = view.look === "gpt", plan = mine && state.gpt === "plan", there = mine ? state.acc[state.gpt] : state.acc.deepseek, who = mine ? state.gpt : "deepseek";
     return [
       el("h1", {}, mine ? "GPT" : "DeepSeek"),
-      el("div", { class: "rows", style: "margin-top:20px" },
+      head(w("account")),
+      el("div", { class: "rows close" },
         mine
           ? ["plan", "api"].map((x) => accountRow(x, state.gpt === x && state.acc[x], state.acc[x], () => (state.acc[x] ? state.gpt !== x && choose("gpt", x, "", x) : ask(x, "account"))))
           : accountRow("deepseek", state.acc.deepseek, state.acc.deepseek, () => state.acc.deepseek || ask("deepseek", "account")),
         plan && there && el("button", { class: "row", id: "switch-plan", onclick: () => ask("plan", "account") }, el("span", { class: "fill" }, w("switchPlan")), icon("more")),
         plan && there && el("button", { class: "row", id: "voice", onclick: () => move({ page: "voice" }) }, el("span", {}, w("hears")), el("span", { class: "note" }, state.voice ? name(state.voice) : w("off")), icon("more")),
         !mine && there && balance && el("div", { class: "row" }, el("span", { class: "fill" }, w("balance")), el("span", { class: "note" }, balance))),
+      ...(mine && state.acc.plan ? [head(w("plan")), el("div", { class: "rows close" }, el("button", { class: "row", id: "usage", onclick: () => tell("open", { what: "usage" }) }, el("span", {}, w("used")), el("span", { class: "note" }, w("web")), icon("more")))] : []),
+      ...costs(mine),
       there && el("div", { class: "low" },
-        plan ? text(w("usage"), () => tell("open", { what: "usage" })) : text(w("swap"), () => ask(who, "account")),
+        plan ? el("span") : text(w("swap"), () => ask(who, "account")),
         text(w(plan ? "out" : "cut"), () => tell("cut", { who }), { id: "cut" })),
     ];
   },
@@ -415,6 +444,26 @@ const PAGES = {
     ];
   },
 
+  limit: () => {
+    const field = el("input", { id: "key", inputmode: "decimal", "aria-label": w("limit"), placeholder: w("nolimit"), autocomplete: "off", spellcheck: "false", value: view.key || "" });
+    const usd = () => { const v = field.value.trim().replace(",", "."); return /^\d{1,5}(\.\d{1,2})?$/.test(v) ? Number(v) : 0; };
+    const set = (value) => {
+      spent.limit = value;
+      tell("set", { id: "limit", value: String(value) });
+      move({ page: "account" });
+    };
+    const button = go(w("save"), () => set(usd()), { id: "save", style: "margin-top:16px" });
+    button.disabled = !usd();
+    field.addEventListener("input", () => { view.key = field.value; button.disabled = !usd(); });
+    field.addEventListener("keydown", (e) => e.key === "Enter" && usd() && set(usd()));
+    return [
+      el("h1", {}, w("limit")),
+      el("div", { class: "field" }, el("span", { style: "margin-right:8px;color:var(--sub)" }, "$"), field),
+      button,
+      spent.limit > 0 && text(w("unlimit"), () => set(0), { id: "unlimit", style: "margin-top:6px;align-self:center" }),
+    ];
+  },
+
   login: () => {
     const login = (fresh) => {
       tell("login", { fresh });
@@ -440,7 +489,7 @@ const PAGES = {
   ],
 };
 
-const BACK = { first: () => "hello", mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => "talk", account: () => "home", prefs: () => "home", voice: () => (view.setup ? "" : "account"), key: () => view.from, login: () => view.from };
+const BACK = { first: () => "hello", mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => "talk", account: () => "home", prefs: () => "home", voice: () => (view.setup ? "" : "account"), limit: () => "account", key: () => view.from, login: () => view.from };
 const SKIP = { first: "mic", mic: "talk", talk: "ready" };
 
 // An account is there and everything about it has been asked.
@@ -505,6 +554,7 @@ function move(to) {
   if (other) document.getElementById("page").classList.toggle("back", BACK[from]?.() === to.page);
   view = { ...view, ...to };
   if (other && view.page === "account" && view.look === "deepseek" && state.acc.deepseek) tell("balance");
+  if (other && view.page === "account") tell("spent");
   const hears = view.page === "mic" || view.pick;
   if (hears !== hearing) {
     // the microphone is open only while there is something to see of it
@@ -594,6 +644,11 @@ const SAYS = {
   },
   balance(m) {
     balance = m.text;
+    if (view.page === "account") draw();
+  },
+  // spent: { today: "$0.42", total: "$3.18", limit: 5 }, limit in USD, 0: none
+  spent(m) {
+    spent = m.spent;
     if (view.page === "account") draw();
   },
   level: (m) => state && level(m.v),
