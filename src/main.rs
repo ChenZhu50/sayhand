@@ -25,7 +25,6 @@ mod displays;
 mod executor;
 mod frame;
 mod frame_history;
-#[allow(dead_code)] // not asked for by anybody yet
 mod hearing;
 mod input;
 mod input_hook;
@@ -41,7 +40,6 @@ mod memory;
 mod overlay;
 mod phrases;
 mod pointer_lease;
-#[allow(dead_code)] // not asked for by anybody yet
 mod probe;
 mod prompts;
 mod proxy;
@@ -59,7 +57,6 @@ mod ui;
 mod vision;
 mod voice;
 mod wincrypt;
-#[allow(dead_code)] // not asked for by anybody yet
 mod wire;
 mod write_along;
 
@@ -214,7 +211,8 @@ fn describe(b: &config::Provider) -> String {
 async fn authorize(cfg: &config::Config) -> Result<Auth> {
     let b = &cfg.provider;
     if b.auth == config::AuthMode::ApiKey {
-        return Ok(Auth::Key(cfg.key(&b.key_env)?));
+        let key = cfg.key(&b.key_env);
+        return Ok(Auth::Key(if b.api == config::Api::Custom { key.unwrap_or_else(|_| key::Key::none()) } else { key? }));
     }
     let p = chatgpt::Plan::open()?;
     println!("使用 ChatGPT 订阅，用量：{}", chatgpt::USAGE);
@@ -230,6 +228,42 @@ async fn authorize(cfg: &config::Config) -> Result<Auth> {
     Ok(Auth::Plan(p))
 }
 
+/// How to talk to the service that the user has brought along; None: it is one of those the program knows. That was found out when it was
+/// entered. Whoever has written it into the settings by hand waits for it now.
+async fn own_service(cfg: &config::Config, auth: &Auth, http: &reqwest::Client) -> Result<Option<Arc<wire::Service>>> {
+    let b = &cfg.provider;
+    if b.api != config::Api::Custom {
+        return Ok(None);
+    }
+    let found = match probe::kept(&b.url, &b.model) {
+        Some(f) => f,
+        None => {
+            println!("第一次使用 {}，先试一下它的接口", b.model);
+            let f = probe::probe(http, &b.url, &b.model, Some(auth), |_| ()).await.map_err(|r| anyhow::anyhow!("{}", r.text()))?;
+            if let Err(e) = probe::keep(&f, &b.url, &b.model) {
+                println!("试出来的结果没有存下来，下次启动会再试：{e:#}");
+            }
+            f
+        }
+    };
+    println!("{}：{}", b.model, found.text());
+    Ok(Some(Arc::new(found.service())))
+}
+
+/// The same for a service that writes down what is said.
+async fn own_ears(to: &config::Transcribe, key: &key::Key, http: &reqwest::Client) -> Result<hearing::Heard> {
+    if let Some(h) = hearing::kept(&to.url, &to.model) {
+        return Ok(h);
+    }
+    println!("第一次使用 {}，先试一下它的接口", to.model);
+    let h = hearing::probe(http, &to.url, &to.model, Some(&Auth::Key(key.clone()))).await.map_err(|r| anyhow::anyhow!("{}{}", ui::t("听写：", "Speech: "), r.text()))?;
+    if let Err(e) = hearing::keep(&h, &to.url, &to.model) {
+        println!("试出来的结果没有存下来，下次启动会再试：{e:#}");
+    }
+    println!("{}：{}", to.model, h.text());
+    Ok(h)
+}
+
 async fn models(p: &Arc<chatgpt::Plan>, cfg: &config::Config) -> Result<()> {
     for (id, name) in p.models().await? {
         println!("{} {id}  {name}", if id == cfg.provider.model { "*" } else { " " });
@@ -239,7 +273,7 @@ async fn models(p: &Arc<chatgpt::Plan>, cfg: &config::Config) -> Result<()> {
 }
 
 /// How the user's words get to the model. Only the keys that are needed are asked for.
-fn hearing(cfg: &config::Config, http: &reqwest::Client) -> Result<Hearing> {
+async fn hearing(cfg: &config::Config, http: &reqwest::Client) -> Result<Hearing> {
     if let Some(live) = cfg.duplex() {
         let key = cfg.key(&live.key_env).with_context(|| format!("{} 需要 API key，ChatGPT 订阅不包含语音接口；也可以将 [hear] always 设为 false", live.model))?;
         return Ok(Hearing::Always { live, key, http: http.clone() });
@@ -248,6 +282,12 @@ fn hearing(cfg: &config::Config, http: &reqwest::Client) -> Result<Hearing> {
         println!("没有选择由谁听写，仅支持文字输入");
         return Ok(Hearing::Held(None));
     };
+    if to.api == config::Api::Custom {
+        let key = cfg.key(&to.key_env).unwrap_or_else(|_| key::Key::none());
+        let own = own_ears(&to, &key, http).await?;
+        let by = Arc::new(transcriber::Transcriber::new(to, key)?.by(Some(own)));
+        return Ok(if cfg.hears_all() { Hearing::Open(by) } else { Hearing::Held(Some(by)) });
+    }
     if cfg.hears_all() {
         let key = cfg.key(&to.key_env).context("不按键说话需要转写服务的 key；也可以将 [hear] always 设为 false")?;
         return Ok(Hearing::Open(Arc::new(transcriber::Transcriber::new(to, key)?)));
@@ -388,7 +428,16 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     let testing = wav.is_some() || sim_file.is_some();
     let ledger = ledger::Ledger::open(&dir.join("costs.jsonl"), if testing { cfg.budget.for_tests() } else { cfg.budget.clone() }, cfg.provider.price.clone())?.on_plan(auth.plan().is_some());
     let http = vision::client()?;
-    let mut hearing = hearing(&cfg, &http)?;
+    let service = own_service(&cfg, &auth, &http).await?;
+    if let Some(s) = &service {
+        // where it always thinks first, a quick question would be none
+        cfg.model.quick &= !s.thinks;
+        if s.places == wire::Places::Thousandths {
+            // it sees every picture as if it had the same size
+            cfg.provider.small_height = 0;
+        }
+    }
+    let mut hearing = hearing(&cfg, &http).await?;
     if let Hearing::Always { live, .. } = &mut hearing && cfg.live.open_apps {
         let names = if sim_file.is_some() { Ok(sim::PROGRAMS.map(String::from).to_vec()) } else { start_menu::programs() };
         match names {
@@ -415,10 +464,10 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     let screens = view.displays().len() > 1;
     let line = Some(match cfg.provider.api {
         config::Api::OpenAi => conversation::Line::new(&cfg.provider.at("responses"), auth.clone(), log.clone()).on_one_lane(auth.plan().is_some()),
-        config::Api::DeepSeek | config::Api::Custom => conversation::Line::telling_all(cfg.provider.clone(), auth.clone(), log.clone(), http.clone()),
+        config::Api::DeepSeek | config::Api::Custom => conversation::Line::telling_all(cfg.provider.clone(), auth.clone(), log.clone(), http.clone()).at_service(service),
     });
     let elevated = input::we_are_elevated() && sim.is_none();
-    let case = prompts::Case { screens, small: cfg.provider.small_height > 0, parts: cfg.provider.api == config::Api::DeepSeek, twice: cfg.provider.second_look, ahead: whole && talk.is_some(), ask_first: cfg.session.ask_first, elevated, whole, film: cfg.model.film, open_task: cfg.live.open_task, memory: memory.is_some(), records: memory.as_ref().is_some_and(|m| m.records()), english: cfg.lang() == config::Lang::En, short_wait: cfg.looks_early(), wipe_step: cfg.wipes_along() };
+    let case = prompts::Case { screens, small: cfg.provider.small_height > 0, parts: cfg.provider.api != config::Api::OpenAi, twice: cfg.provider.second_look, ahead: whole && talk.is_some(), ask_first: cfg.session.ask_first, elevated, whole, film: cfg.model.film, open_task: cfg.live.open_task, memory: memory.is_some(), records: memory.as_ref().is_some_and(|m| m.records()), english: cfg.lang() == config::Lang::En, short_wait: cfg.looks_early(), wipe_step: cfg.wipes_along() };
     let vision = Arc::new(vision::Vision { http, auth, provider: cfg.provider.clone(), quality: cfg.screen.jpeg_quality, prompts: Arc::new(prompts), case, line });
     let generation = Arc::new(AtomicU64::new(1));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -635,7 +684,7 @@ async fn command(mut args: Args) -> Result<()> {
             }
         }
         "prompt" => {
-            let case = prompts::Case { screens: displays::list().len() > 1, small: cfg.provider.small_height > 0, parts: cfg.provider.api == config::Api::DeepSeek, twice: cfg.provider.second_look, ahead: cfg.whole(), ask_first: cfg.session.ask_first, elevated: input::we_are_elevated(), whole: cfg.whole(), film: cfg.model.film, open_task: cfg.live.open_task, memory: true, records: cfg.memory.keep_days > 0, english: cfg.lang() == config::Lang::En, short_wait: cfg.looks_early(), wipe_step: cfg.wipes_along() };
+            let case = prompts::Case { screens: displays::list().len() > 1, small: cfg.provider.small_height > 0, parts: cfg.provider.api != config::Api::OpenAi, twice: cfg.provider.second_look, ahead: cfg.whole(), ask_first: cfg.session.ask_first, elevated: input::we_are_elevated(), whole: cfg.whole(), film: cfg.model.film, open_task: cfg.live.open_task, memory: true, records: cfg.memory.keep_days > 0, english: cfg.lang() == config::Lang::En, short_wait: cfg.looks_early(), wipe_step: cfg.wipes_along() };
             println!("{:#}", vision::fixed_part(&prompts, case));
             Ok(())
         }
@@ -645,7 +694,8 @@ async fn command(mut args: Args) -> Result<()> {
             let dir = args.rest.get(1).context("缺少图片目录")?.clone();
             {
                 let auth = authorize(&cfg).await?;
-                bench::run(cfg, auth, prompts, Path::new(&meta), Path::new(&dir), limit).await
+                let service = own_service(&cfg, &auth, &vision::client()?).await?;
+                bench::run(cfg, auth, service, prompts, Path::new(&meta), Path::new(&dir), limit).await
             }
         }
         other => bail!("未知命令 {other}，用 --help 查看用法"),

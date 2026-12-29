@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest, h
 pub const PLAIN_RATE: u32 = 16000;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// Sound is sent in pieces of this length where it is sent bit by bit.
-const BIT: usize = PLAIN_RATE as usize / 5;
+pub const BIT: usize = PLAIN_RATE as usize / 5;
 
 /// How a service is told what was said.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,6 +54,11 @@ pub struct Heard {
 }
 
 impl Heard {
+    /// The line, if the sound goes over one.
+    pub fn open(&self, model: &str) -> Option<Open> {
+        matches!(self.way, Way::Line | Way::AliLine).then(|| Open { way: self.way, address: self.address.clone(), model: model.trim().into() })
+    }
+
     /// What came of it, for whoever has asked for it.
     pub fn text(&self) -> String {
         let s = seconds(self.ms);
@@ -193,6 +198,11 @@ impl Open {
     /// The sound has to have so many samples a second.
     pub fn rate(&self) -> u32 {
         if self.way == Way::AliLine { PLAIN_RATE } else { RATE }
+    }
+
+    /// One sentence is all that a line is good for there: it takes no more than a minute of sound.
+    pub fn once(&self) -> bool {
+        self.way == Way::AliLine
     }
 
     pub fn request(&self, auth: Option<&HeaderValue>) -> Result<Request> {

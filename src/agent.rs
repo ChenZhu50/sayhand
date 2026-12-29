@@ -153,6 +153,8 @@ const LATE: Duration = Duration::from_millis(500);
 const DRIFTED: &str = "; the target area had changed since your screenshot";
 /// The result of a step that was written in a way the program does not know begins with this, and shows so much of it.
 const UNREAD: &str = "not carried out: the program cannot read it";
+/// What a model has written instead of answering as it should is shown to the user up to this length.
+const WRITTEN_SHOWN: usize = 500;
 /// The place it is to go to does not exist. At the edge, where it was moved to at first, there may be something else to press.
 const BESIDE: &str = "not carried out: there is no such place on the picture";
 const UNREAD_SHOWN: usize = 300;
@@ -345,6 +347,8 @@ struct Task {
     meant: usize,
     /// Answers in a row that did nothing with mouse or keyboard, since the last words.
     only_looked: u32,
+    /// The last answer has called no function and only written something. It is told so with the next question.
+    wrote: bool,
     /// So much of what was heard has led to a step or an answer.
     led: usize,
     /// Finding out or planning comes before the next step.
@@ -410,6 +414,7 @@ impl Task {
             taken: 0,
             meant: 0,
             only_looked: 0,
+            wrote: false,
             led: 0,
             think: false,
             waiting: None,
@@ -669,6 +674,8 @@ struct Flight {
     unsure: Option<Vec<((u32, u32), ModelEv)>>,
     /// What it has thought so far, if that can be heard.
     thoughts: String,
+    /// It has only written something, and that has been seen to.
+    spoke: bool,
 }
 
 impl Drop for Flight {
@@ -766,7 +773,7 @@ struct Placed {
 impl Flight {
     fn new(why: &'static str, basis: Basis, known: Known, quick: bool, abort: Option<AbortHandle>) -> Self {
         let (now, think) = (Instant::now(), known.think);
-        Self { t0: now, why, basis, abort, known, won: false, quick, got: false, used: false, hedged: false, think, waits: None, alive: now, heard_of: now, misread: false, first: None, ahead: None, ask: None, plain: false, unsure: None, thoughts: String::new() }
+        Self { t0: now, why, basis, abort, known, won: false, quick, got: false, used: false, hedged: false, think, waits: None, alive: now, heard_of: now, misread: false, first: None, ahead: None, ask: None, plain: false, unsure: None, thoughts: String::new(), spoke: false }
     }
 
     /// Only looks after the marks.
@@ -897,6 +904,8 @@ pub struct Agent {
     /// A question that waits for the end of the answer it follows from.
     held: Option<(Instant, &'static str)>,
     line_failures: u32,
+    /// This model answers without a function even though it has been told how to answer.
+    writes: bool,
     line_failed: Instant,
     /// The model wants a sharp picture.
     sharp: bool,
@@ -1060,6 +1069,7 @@ impl Agent {
             fates: vec![],
             held: None,
             line_failures: 0,
+            writes: false,
             line_failed: Instant::now(),
             sharp: false,
             closer: None,
@@ -2130,7 +2140,7 @@ impl Agent {
             return vec![];
         }
         let scale = self.view.scale(frame.display) as f64;
-        let whole = Whole { screen: (frame.w, frame.h), sent, scale };
+        let whole = Whole { screen: (frame.w, frame.h), sent, scale, anybody: self.vision.for_anybody() };
         let (mut views, b) = (vec![], &self.cfg.provider);
         if b.halves {
             views.extend(whole.halves());
@@ -2149,7 +2159,7 @@ impl Agent {
         let f = self.filmed.as_ref().filter(|f| self.head.as_ref().is_none_or(|h| h.flight <= f.flight))?;
         let did = self.task.steps.iter().any(|s| s.flight == f.flight && !s.mark);
         let since = if did { f.seen } else { Instant::now().checked_sub(crate::replay::MEMORY).unwrap_or(f.seen) };
-        let whole = Whole { screen: (frame.w, frame.h), sent, scale: self.view.scale(frame.display) as f64 };
+        let whole = Whole { screen: (frame.w, frame.h), sent, scale: self.view.scale(frame.display) as f64, anybody: self.vision.for_anybody() };
         let part = [frame.from_desktop(f.part[0].0 as f32, f.part[0].1 as f32, sent), frame.from_desktop(f.part[1].0 as f32, f.part[1].1 as f32, sent)];
         whole.film(&self.store, [part[0].0, part[0].1, part[1].0, part[1].1], since, !did)
     }
@@ -2169,6 +2179,9 @@ impl Agent {
             note("still_open", &[("seconds", self.task.talked.as_secs())]);
         } else if self.task.only_looked >= ONLY_LOOKING {
             note("only_looking", &[("answers", self.task.only_looked as u64)]);
+        }
+        if self.task.wrote {
+            note("only_text", &[]);
         }
         if self.paused.is_some() && !after_marks(why) {
             note("mouse_taken", &[]);
@@ -2768,6 +2781,25 @@ impl Agent {
                     }
                 }
             }
+            ModelEv::Said(text) => {
+                self.log.ev("only_text", json!({"id": id, "ms": ms, "text": self.log.private(&text)}));
+                if f.quick || only_marks || self.acting.as_ref().is_some_and(|a| a.flight != id) {
+                    return;
+                }
+                if by_task && matches!(f.why, "meanwhile" | "silence") {
+                    // it only listens, and has nothing to do
+                    (f.spoke, f.waits) = (true, Some(WaitFor::User));
+                    return;
+                }
+                // It is told once how to answer. If it goes on like that, what it writes is what it has to say
+                if self.task.wrote || self.writes && self.task.steps.is_empty() {
+                    f.spoke = true;
+                    (self.writes, self.task.wrote) = (true, false);
+                    let action = Action::Reply { near: None, look: Look::default(), stay: Stay::Long, text: clip(text.trim(), WRITTEN_SHOWN), finished: true };
+                    return self.on_model(id, size, ModelEv::Call { action, call: String::new(), target: None });
+                }
+                self.task.wrote = true;
+            }
             ModelEv::End { ms, usage, usd, tier, calls, tokens, place } => {
                 let names: Vec<_> = calls.iter().map(|c| c.1.as_str()).collect();
                 self.log.ev("answered", json!({"id": id, "ms": ms, "usage": usage, "usd": usd, "tier": tier, "calls": names, "tokens": tokens, "plain": f.plain, "thoughts": self.log.thoughts(&f.thoughts)}));
@@ -2777,7 +2809,8 @@ impl Agent {
                 }
                 // an answer without a single thing that could be carried out is no better than none
                 let did = self.task.steps.iter().any(|s| s.flight == id && !s.call.is_empty());
-                let fruitless = !f.quick && !did && (f.misread || names.is_empty() && self.vision.lenient());
+                let fruitless = !f.quick && !did && (f.misread || names.is_empty() && self.vision.lenient() && !f.spoke);
+                self.task.wrote &= names.is_empty();
                 self.task.trouble = if fruitless { self.task.trouble + 1 } else { 0 };
                 let only_jots = !names.is_empty() && names.iter().all(|c| aside(c));
                 // whoever listens while a task is going on has nothing to do with every word
@@ -4089,9 +4122,9 @@ impl Agent {
             });
         }
         // a request without any output for too long gets a twin; whichever answers first counts
-        let hedge = Duration::from_millis(self.cfg.model.hedge_ms);
+        let hedge = self.vision.silence(Duration::from_millis(self.cfg.model.hedge_ms));
         // one that can be heard thinking is not late
-        let (ponders, heard) = (self.cfg.provider.ponders(), self.vision.lenient());
+        let (ponders, heard) = (self.vision.ponders(), self.vision.lenient());
         let late = self.flights.values_mut().filter(|f| !f.quick && !f.think && !ponders && f.ahead.is_none() && !f.looks() && !f.got && !f.hedged && if heard { f.heard_of } else { f.t0 }.elapsed() > hedge).map(|f| f.hedged = true).count();
         if late > 0 && self.acting.is_none() {
             self.ask("hedge");

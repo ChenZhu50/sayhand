@@ -268,7 +268,7 @@ impl Provider {
             },
             // where it is and what it is called has to be entered
             Api::Custom => Self {
-                name: s(CUSTOM), api, auth: AuthMode::ApiKey, model: String::new(), effort: s("none"), think: s("medium"), tier: String::new(), small_height: 600, halves: false, show_press: false, second_look: false, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 24_000,
+                name: s(CUSTOM), api, auth: AuthMode::ApiKey, model: String::new(), effort: s("none"), think: s("medium"), tier: String::new(), small_height: 0, halves: false, show_press: false, second_look: false, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 24_000,
                 url: String::new(), key_env: s("SAYHAND_CUSTOM_KEY"), live: String::new(), transcribe: s(OPENAI), price: Price::default(), loose: Arc::default(),
             },
         }

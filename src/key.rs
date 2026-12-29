@@ -35,6 +35,11 @@ impl Key {
         Ok(Self(s.into()))
     }
 
+    /// For a service that wants none, as on a computer at home. Some still want to be sent something.
+    pub fn none() -> Self {
+        Self("no-key".into())
+    }
+
     pub fn bearer(&self) -> HeaderValue {
         let mut v = HeaderValue::from_str(&format!("Bearer {}", self.0)).expect("key has invalid characters");
         v.set_sensitive(true);

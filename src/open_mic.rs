@@ -1,7 +1,8 @@
 //! The microphone is always open, but no model listens to it: this computer notices when somebody speaks, and only then anything leaves it.
 //! What was said is cut at the pauses and written down piece by piece. As long as no task is going on, somebody has to say whether it was
 //! meant for us; the first step is thought about at the same time, and waits for that word. While a task is going on all of it goes to
-//! whoever is at work, as it does with Live.
+//! whoever is at work, as it does with Live. Only DeepSeek is asked for that word. With any other model at work what was said counts as said
+//! to us, and that model sees for itself whether there is anything to do.
 use super::*;
 use crate::transcriber::{self, Transcriber};
 use crate::voice::{self, Cut, Gate};
@@ -262,8 +263,18 @@ impl Agent {
         Some((before, self.lines[last].text.clone()))
     }
 
+    /// Only DeepSeek is asked that on the side: it costs next to nothing there and is known within half a second.
+    fn asks_who_is_meant(&self) -> bool {
+        self.cfg.provider.api == crate::config::Api::DeepSeek
+    }
+
     /// Ask whether the last line is meant for us. `again`: the first answer did not come.
     fn judge(&mut self, again: bool) {
+        if !self.asks_who_is_meant() {
+            // Of who has spoken nothing is known but the words, so they count as the user's. Whether there is anything to do is for the
+            // model at work to say, which may as well wait for the rest.
+            return self.on_decision(1.0, 1.0);
+        }
         let Some((before, last)) = self.last_line() else { return };
         let hold = || self.ledger.hold(&self.cfg.provider.model, &self.cfg.provider.tier, 0);
         let Some(meant) = hold() else { return };

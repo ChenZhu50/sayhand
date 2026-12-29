@@ -1,5 +1,6 @@
 //! The latest picture of the screen, plus "did it change / has it settled" tests. Nothing here leaves the machine.
 use crate::replay::{Look, Replay};
+use crate::wire::GRID;
 use anyhow::Result;
 use fast_image_resize::{PixelType, ResizeOptions, Resizer, images::Image, images::ImageRef};
 use std::collections::VecDeque;
@@ -237,7 +238,9 @@ impl Frame {
     /// The point on the picture of this frame that is uploaded in size `sent`, for a point on the virtual desktop; it may lie outside.
     pub fn from_desktop(&self, x: f32, y: f32, sent: (u32, u32)) -> (i32, i32) {
         let k = sent.0 as f32 / self.w as f32;
-        (((x - self.x as f32) * k).round() as i32, ((y - self.y as f32) * k).round() as i32)
+        // only there it is not the shape of the picture
+        let down = if sent == GRID { sent.1 as f32 / self.h as f32 } else { k };
+        (((x - self.x as f32) * k).round() as i32, ((y - self.y as f32) * down).round() as i32)
     }
 
     /// The point on the virtual desktop for a point on the uploaded picture of this frame.

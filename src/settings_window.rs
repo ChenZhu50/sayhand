@@ -5,9 +5,10 @@
 use crate::accounts::{Side, Who};
 use crate::app::App;
 use crate::audio::{self, AudioEv, Source};
+use crate::auth::Auth;
 use crate::overlay::scaling;
 use crate::ui::t;
-use crate::{chatgpt, keys, level_meter, prompts, tray};
+use crate::{chatgpt, hearing, keys, level_meter, probe, prompts, tray};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -619,8 +620,21 @@ async fn tried(app: &App, side: Side, url: &str, key: &str, model: &str) -> Valu
         Ok(k) => k,
         Err(why) => return tested(false, &why, "key"),
     };
-    let _ = (key, model);
-    tested(false, "", "")
+    let auth = key.map(Auth::Key);
+    let http = match crate::vision::client() {
+        Ok(h) => h,
+        Err(e) => return tested(false, &format!("{e:#}"), ""),
+    };
+    // kept as soon as it is known: whoever uses this address and this model later need not find out again
+    let done = match side {
+        Side::Work => probe::probe(&http, url, model, auth.as_ref(), |_| {}).await.map(|f| (f.text(), probe::keep(&f, url, model))),
+        Side::Hear => hearing::probe(&http, url, model, auth.as_ref()).await.map(|h| (h.text(), hearing::keep(&h, url, model))),
+    };
+    match done {
+        Ok((text, Ok(()))) => tested(true, &text, ""),
+        Ok((_, Err(e))) => tested(false, &format!("{e:#}"), ""),
+        Err(why) => tested(false, &why.text(), why.field()),
+    }
 }
 
 /// Why a sign-in did not work, short enough for the one line there is for it. `why`: everything that is known about it.

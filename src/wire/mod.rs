@@ -386,12 +386,14 @@ pub struct Service {
     pub places: Places,
     /// It thinks before every answer, whatever it is told.
     pub thinks: bool,
+    /// So many milliseconds an answer took when it was tried.
+    pub ms: u64,
     manner: Mutex<Manner>,
 }
 
 impl Service {
-    pub fn new(address: &str, manner: Manner, places: Places, thinks: bool) -> Self {
-        Self { address: address.into(), places, thinks, manner: Mutex::new(manner) }
+    pub fn new(address: &str, manner: Manner, places: Places, thinks: bool, ms: u64) -> Self {
+        Self { address: address.into(), places, thinks, ms, manner: Mutex::new(manner) }
     }
 
     pub fn manner(&self) -> Manner {

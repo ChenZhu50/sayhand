@@ -209,7 +209,7 @@ async fn a_line_that_remembers() {
         })
         .await;
         let (http, auth) = (crate::vision::client().unwrap(), Auth::Key(crate::key::Key::fake("sk-test")));
-        let s = Service { http: &http, auth: Some(&auth), model: "m", picture: String::new(), asked: Cell::new(0) };
+        let s = Service { http: &http, auth: Some(&auth), model: "m", picture: String::new(), asked: AtomicU32::new(0) };
         let f = Found { address: url, manner: Manner::new(Format::Responses), places: Places::Pixels, aims: true, thinks: false, line: false, ms: 1 };
         assert_eq!(s.line(&f).await, line);
         let (first, second) = (got.recv().await.unwrap(), got.recv().await.unwrap());

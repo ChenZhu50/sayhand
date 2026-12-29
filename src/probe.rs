@@ -14,8 +14,8 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::cell::Cell;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
@@ -54,7 +54,7 @@ pub struct Found {
 
 impl Found {
     pub fn service(&self) -> Working {
-        Working::new(&self.address, self.manner.clone(), self.places, self.thinks)
+        Working::new(&self.address, self.manner.clone(), self.places, self.thinks, self.ms)
     }
 
     /// What came of it, for whoever has asked for it.
@@ -340,7 +340,7 @@ struct Service<'a> {
     auth: Option<&'a Auth>,
     model: &'a str,
     picture: String,
-    asked: Cell<u32>,
+    asked: AtomicU32,
 }
 
 /// How to work with the service at this address. `on` is told what is being done.
@@ -348,7 +348,7 @@ pub async fn probe(http: &reqwest::Client, written: &str, model: &str, auth: Opt
     let addresses = wire::addresses(written).map_err(Refusal::Address)?;
     let jpeg = picture().map_err(|e| Refusal::Other(format!("{e:#}")))?;
     let picture = format!("data:image/jpeg;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg));
-    let s = Service { http, auth, model: model.trim(), picture, asked: Cell::new(0) };
+    let s = Service { http, auth, model: model.trim(), picture, asked: AtomicU32::new(0) };
     on(Stage::Reaching);
     let mut worst = Refusal::NotAnApi;
     for (format, address) in addresses {
@@ -467,8 +467,7 @@ impl Service<'_> {
     }
 
     async fn ask(&self, address: &str, m: &Manner, body: &Value) -> Result<Seen, Fail> {
-        self.asked.set(self.asked.get() + 1);
-        if self.asked.get() > MOST {
+        if self.asked.fetch_add(1, Ordering::Relaxed) >= MOST {
             return Err(Fail::TooOften);
         }
         let (t0, header) = (Instant::now(), header(self.auth).await);

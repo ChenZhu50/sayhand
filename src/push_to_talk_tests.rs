@@ -1070,7 +1070,7 @@ async fn small_things_are_looked_at_twice_and_nothing_overtakes_them() {
     r.type_in("存一下");
     let did = r.until("the end", |r| r.a.task.finished.is_some()).await;
     // 960x540 pixels show 480x270 of the screen: 20 to the right and 10 down of the middle are 10 and 5 there
-    let whole = Whole { screen: (1920, 1080), sent: (1722, 966), scale: 1.0 };
+    let whole = Whole { screen: (1920, 1080), sent: (1722, 966), scale: 1.0, anybody: false };
     let (x, y) = whole.on_whole(&whole.near((400, 300)), (500.0, 280.0));
     assert_eq!((x - 400, y - 300), (9, 4));
     let first = [there(x, y), "type_text(\"你好\")".into(), there(700, 300), there(900, 300), there(1000, 300)];
@@ -1094,7 +1094,7 @@ async fn one_not_here_does_not_short_circuit_the_other_second_looks() {
     deepseek(&mut r, url);
     r.type_in("点一下图标");
     let did = r.until("the end", |r| r.a.task.finished.is_some()).await;
-    let whole = Whole { screen: (1920, 1080), sent: (1722, 966), scale: 1.0 };
+    let whole = Whole { screen: (1920, 1080), sent: (1722, 966), scale: 1.0, anybody: false };
     let (x, y) = whole.on_whole(&whole.near((400, 300)), (500.0, 280.0));
     assert_eq!(did, [there(x, y)], "two agreeing points still win after a fast not_here");
     let looks = std::iter::from_fn(|| asked.try_recv().ok()).filter(|q| q["tools"][0]["name"] == "point").count();
@@ -1111,7 +1111,7 @@ async fn keys_close_together_are_looked_at_twice_whatever_it_says() {
     deepseek(&mut r, url);
     r.type_in("按 18");
     let did = r.until("the end", |r| r.a.task.finished.is_some()).await;
-    let whole = Whole { screen: (1920, 1080), sent: (1722, 966), scale: 1.0 };
+    let whole = Whole { screen: (1920, 1080), sent: (1722, 966), scale: 1.0, anybody: false };
     let (x, y) = whole.on_whole(&whole.near((400, 300)), (500.0, 280.0));
     assert_eq!(did, [there(300, 420), there(x, y), there(900, 100)]);
     let (looks, asks): (Vec<_>, Vec<_>) = std::iter::from_fn(|| asked.try_recv().ok()).partition(|q| q["tools"][0]["name"] == "point");

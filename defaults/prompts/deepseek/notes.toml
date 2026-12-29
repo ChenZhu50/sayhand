@@ -26,6 +26,9 @@ clearing = "旧截图快要清掉了。前面从截图上查到、以后还要�
 # several answers in a row without any mouse or keyboard action
 only_looking = "你最近 {answers} 次回答都没有动鼠标键盘。"
 
+# the last answer was only text and called no function: some services do not make their models call one
+only_text = "你上一次只写了文字，没有调用函数。写在外面的文字用户看不到，电脑也不会动。要动手就用 act 写步骤，要对用户说话就用 reply，办完了就 done。"
+
 # waiting for the screen
 waiting = "你已经等屏幕 {seconds} 秒了。"
 

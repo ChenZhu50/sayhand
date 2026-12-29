@@ -57,15 +57,30 @@ impl Resampler {
     }
 }
 
+/// The same for sound that comes bit by bit.
+pub struct Slower(Option<Resampler>);
+
+impl Slower {
+    pub fn to(rate: u32) -> Self {
+        Self((rate != RATE).then(|| Resampler::new(RATE, rate)))
+    }
+
+    pub fn feed(&mut self, sound: &[i16]) -> Vec<i16> {
+        let Some(r) = &mut self.0 else { return sound.into() };
+        let mut out = vec![];
+        r.feed(&sound.iter().map(|&s| s as f32 / 32768.0).collect::<Vec<_>>(), &mut out);
+        out.into_iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect()
+    }
+}
+
 /// The same sound with so many samples a second.
 pub fn at_rate(sound: &[i16], rate: u32) -> Vec<i16> {
     if rate == RATE {
         return sound.into();
     }
-    let (mut r, mut out) = (Resampler::new(RATE, rate), vec![]);
-    let input: Vec<f32> = sound.iter().map(|&s| s as f32 / 32768.0).chain(std::iter::repeat_n(0.0, HALF)).collect();
-    r.feed(&input, &mut out);
-    out.into_iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect()
+    // the last samples need some after them
+    let all: Vec<i16> = sound.iter().copied().chain(std::iter::repeat_n(0, HALF)).collect();
+    Slower::to(rate).feed(&all)
 }
 
 /// Turns interleaved samples into finished chunks.

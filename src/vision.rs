@@ -9,6 +9,7 @@ use crate::memory::{self, Change};
 use crate::conversation::{Answer, Line, ONCE, as_sent, post};
 use crate::prompts::{Case, Prompts};
 use crate::crops::{self, Strip, View, Whole};
+use crate::wire::{Answering, GRID, Places, Service, written};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use futures_util::StreamExt;
@@ -36,6 +37,8 @@ pub enum ModelEv {
     /// One call or one step of a list is complete and cannot be read: what it called it, all that it wrote, and the id of the call. What came
     /// before it counts; what comes after it in the list relies on it and is left out.
     Misread { name: String, written: String, call: String },
+    /// All that it has written. It has called no function, and nothing else reaches the user.
+    Said(String),
     /// `calls`: all function calls by their ids and names, whatever became of them. `tokens`: how long the conversation is with this answer.
     /// `place`: where it can be gone on from, if it came over the line.
     End { ms: u64, usage: Value, usd: f64, tier: String, calls: Vec<(String, String)>, tokens: u64, place: Option<Place> },
@@ -190,6 +193,8 @@ pub fn sse_json(line: &[u8]) -> Option<Value> {
 
 /// Where the pieces of an answer come from.
 enum Pieces {
+    /// A service with a language of its own.
+    Own(Box<Answering>),
     Http { buf: Vec<u8>, stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = reqwest::Result<bytes::Bytes>> + Send>> },
     Line(Answer),
 }
@@ -198,6 +203,7 @@ impl Pieces {
     /// None: that was all.
     async fn next(&mut self) -> Result<Option<Value>> {
         match self {
+            Self::Own(a) => a.next().await,
             Self::Line(a) => Ok(Some(a.events.recv().await.context("连接已断开")?)),
             Self::Http { buf, stream } => loop {
                 while let Some(p) = buf.iter().position(|&b| b == b'\n') {
@@ -391,15 +397,41 @@ impl Vision {
     /// The size in which the model gets to see this. `small`: as small as is enough to find the way.
     pub fn size(&self, f: &Frame, small: bool) -> (u32, u32) {
         match self.provider.api {
+            _ if self.places() == Places::Thousandths => GRID,
             _ if small => f.size_in(self.provider.small_height),
             Api::OpenAi => f.size_in(FULL),
-            Api::DeepSeek | Api::Custom => crops::kept(f.w, f.h, 1.0),
+            Api::DeepSeek => crops::kept(f.w, f.h, 1.0),
+            Api::Custom => crops::for_anybody(f.w, f.h, 1.0),
         }
+    }
+
+    /// The service that the user has brought along, if that is who is asked.
+    fn service(&self) -> Option<&Arc<Service>> {
+        self.line.as_ref()?.service()
+    }
+
+    /// Pictures have to be small enough for a service of which nothing is known. Those that count in thousandths do not mind.
+    pub fn for_anybody(&self) -> bool {
+        self.provider.api == Api::Custom && self.places() == Places::Pixels
+    }
+
+    fn places(&self) -> Places {
+        self.service().map_or(Places::Pixels, |s| s.places)
     }
 
     /// It may write steps that do not exist, and can be told so.
     pub fn lenient(&self) -> bool {
-        self.provider.api == Api::DeepSeek
+        self.provider.api != Api::OpenAi
+    }
+
+    /// It thinks before every answer, because it is told to or because it cannot be kept from it.
+    pub fn ponders(&self) -> bool {
+        self.provider.ponders() || self.service().is_some_and(|s| s.thinks)
+    }
+
+    /// So long nothing at all may come before something is wrong. A model on a computer at home takes its time.
+    pub fn silence(&self, usual: Duration) -> Duration {
+        usual.max(Duration::from_millis(self.service().map_or(0, |s| s.ms * 4))).min(SILENT_THINKING.max(usual))
     }
 
     /// What to tell it about a step that could not be read.
@@ -417,6 +449,9 @@ impl Vision {
 
     /// Open the TLS connection ahead of the first request.
     pub async fn warm(&self) {
+        if let Some(s) = self.service() {
+            return s.warm(&self.http).await;
+        }
         let b = &self.provider;
         if let Ok(auth) = self.auth.header().await {
             let _ = self.http.get(b.at(&if b.api == Api::OpenAi { format!("models/{}", b.model) } else { "models".into() })).header(AUTHORIZATION, auth).send().await;
@@ -426,6 +461,21 @@ impl Vision {
     /// One request by itself. On the plan two things can be put right, each once: the tier and the token.
     async fn send(&self, body: Value) -> Result<reqwest::Response> {
         self.send_by(&self.provider, body).await
+    }
+
+    /// The same for a service with a language of its own.
+    async fn send_own(&self, s: &Service, body: &Value) -> Result<Pieces> {
+        let auth = self.auth.header().await?;
+        Ok(Pieces::Own(Box::new(s.ask(&self.http, Some(&auth), |m| m.whole(body).to_string().into()).await?)))
+    }
+
+    /// Ask a question and wait for the whole answer.
+    async fn whole_answer(&self, mut body: Value) -> Result<Value> {
+        if self.service().is_some() {
+            body["stream"] = json!(true);
+            return self.in_pieces(body, |_| ()).await;
+        }
+        Ok(self.send(body).await?.json().await?)
     }
 
     async fn send_by(&self, to: &Provider, mut body: Value) -> Result<reqwest::Response> {
@@ -546,7 +596,7 @@ impl Vision {
                 let see = |e: &Value| said += e["delta"].as_str().filter(|_| e["type"] == "response.output_text.delta").unwrap_or("");
                 self.in_pieces(body, see).await?
             } else {
-                let r: Value = self.send(body).await?.json().await?;
+                let r = self.whole_answer(body).await?;
                 said = r["output"].as_array().into_iter().flatten().filter_map(|o| o["content"].as_array()).flatten().filter_map(|c| c["text"].as_str()).collect();
                 r
             };
@@ -603,7 +653,10 @@ impl Vision {
 
     /// Ask a question that is answered piece by piece, let `see` have every piece, and return what stands at the end of the answer.
     async fn in_pieces(&self, body: Value, mut see: impl FnMut(&Value)) -> Result<Value> {
-        let mut pieces = Pieces::Http { buf: vec![], stream: Box::pin(self.send(body).await?.bytes_stream()) };
+        let mut pieces = match self.service() {
+            Some(s) => self.send_own(s, &body).await?,
+            None => Pieces::Http { buf: vec![], stream: Box::pin(self.send(body).await?.bytes_stream()) },
+        };
         while let Some(mut e) = pieces.next().await? {
             see(&e);
             match e["type"].as_str().unwrap_or("") {
@@ -621,16 +674,18 @@ impl Vision {
     /// Where on this enlarged part of the screen the thing really is. None: it says that it is not there, or does not say where.
     async fn find(&self, picture: &str, (w, h): (u32, u32), what: &str, hold: Hold) -> Result<Option<(f64, f64)>> {
         let p = &self.prompts;
-        let content = json!([{"type": "input_text", "text": p.tool("second_look_target").replace("{target}", what)}, {"type": "input_text", "text": format!("{w}x{h} pixels:")},
+        let places = self.places();
+        let (across, down) = if places == Places::Thousandths { GRID } else { (w, h) };
+        let content = json!([{"type": "input_text", "text": p.tool("second_look_target").replace("{target}", what)}, {"type": "input_text", "text": format!("{across}x{down} pixels:")},
             {"type": "input_image", "image_url": picture, "detail": "original"}]);
         let body = json!({"model": self.provider.model, "reasoning": {"effort": "none"}, "tool_choice": "required", "instructions": p.tool("second_look"),
             "tools": second_look_tools(p), "input": [{"role": "user", "content": content}]});
-        let r: Value = self.send(body).await?.json().await?;
+        let r = self.whole_answer(body).await?;
         hold.settle(token_cost(&self.provider.model, &self.provider.price, "", &r["usage"]), json!({"model": self.provider.model, "second_look": true, "usage": r["usage"]}));
         let call = r["output"].as_array().into_iter().flatten().find(|o| o["type"] == "function_call" && o["name"] == "point");
         let Some(f) = call.and_then(|c| c["arguments"].as_str()).map(|a| fields(a).closed) else { return Ok(None) };
         let on = |k: &str, most: u32| f.get(k).and_then(Value::as_f64).filter(|v| (0.0..=most as f64).contains(v));
-        Ok(on("x", w).zip(on("y", h)))
+        Ok(on("x", across).zip(on("y", down)).map(|p| places.pixel(p, (w, h))))
     }
 
     /// The same step, but at the place where a second look finds its target.
@@ -698,14 +753,16 @@ impl Vision {
         let mut row = Row::default();
         let t0 = Instant::now();
         let (quality, frame, back, views, film) = (self.quality, a.frame.clone(), std::mem::take(&mut a.back), std::mem::take(&mut a.views), a.film.take());
-        let silent = if a.think || self.provider.ponders() { SILENT_THINKING } else { SILENT };
+        let silent = self.silence(if a.think || self.ponders() { SILENT_THINKING } else { SILENT });
         *size = a.size;
         let whole = a.size;
-        let twice = frame.clone().filter(|_| self.provider.second_look).map(|f| (Whole { screen: (f.w, f.h), sent: whole, scale: a.scale }, f));
+        // what counts in thousandths does not care how large the picture is
+        let encoded_in = frame.as_ref().filter(|_| self.places() == Places::Thousandths).map_or(whole, |f| crops::kept(f.w, f.h, 1.0));
+        let twice = frame.clone().filter(|_| self.provider.second_look).map(|f| (Whole { screen: (f.w, f.h), sent: whole, scale: a.scale, anybody: self.for_anybody() }, f));
         let see = tokio::task::spawn_blocking(move || {
             let mut see = Pictures { back: back.iter().map(|(id, jpeg)| (*id, url(jpeg))).collect(), ..Pictures::default() };
             if let Some(f) = frame {
-                see.now = Some(url(&f.jpeg_in(quality, whole)?));
+                see.now = Some(url(&f.jpeg_in(quality, encoded_in)?));
                 see.views = views.into_iter().map(|v| v.jpeg(&f, quality).map(|j| (v, url(&j)))).collect::<Result<_>>()?;
             }
             see.film = film.map(|s| {
@@ -728,10 +785,16 @@ impl Vision {
                 if let Some(input) = body["input"].as_array_mut() {
                     input.iter_mut().for_each(as_sent);
                 }
-                let resp = tokio::time::timeout(silent, self.send(body)).await.context("请求超时")??;
-                server = resp.headers().get("openai-processing-ms").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-                headers = Some(t0.elapsed().as_millis() as u64);
-                Pieces::Http { buf: vec![], stream: Box::pin(resp.bytes_stream()) }
+                if let Some(s) = self.service() {
+                    let pieces = tokio::time::timeout(silent, self.send_own(s, &body)).await.context("请求超时")??;
+                    headers = Some(t0.elapsed().as_millis() as u64);
+                    pieces
+                } else {
+                    let resp = tokio::time::timeout(silent, self.send(body)).await.context("请求超时")??;
+                    server = resp.headers().get("openai-processing-ms").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+                    headers = Some(t0.elapsed().as_millis() as u64);
+                    Pieces::Http { buf: vec![], stream: Box::pin(resp.bytes_stream()) }
+                }
             }
         };
 
@@ -774,6 +837,9 @@ impl Vision {
                     }
                     if reader.useless() {
                         bail!("标注无法绘制");
+                    }
+                    if let Some(text) = written(r) {
+                        on(*size, ModelEv::Said(text.into()));
                     }
                     let tokens = u["input_tokens"].as_u64().unwrap_or(0) + u["output_tokens"].as_u64().unwrap_or(0);
                     let place = match (&a.link, &pieces, r["id"].as_str()) {

@@ -152,6 +152,10 @@ impl Line {
         Self { url: String::new(), auth, log, http: Some((http, to)), service: None, single: false, state: Arc::default() }
     }
 
+    pub fn service(&self) -> Option<&Arc<Service>> {
+        self.service.as_ref()
+    }
+
     /// Of all services that remember nothing this one is asked, in its own language.
     pub fn at_service(self, service: Option<Arc<Service>>) -> Self {
         Self { service, ..self }
