@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler, take_pwstr};
+use webview2_com::{CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, take_pwstr};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateSolidBrush, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
@@ -48,6 +48,12 @@ const GO: u32 = WM_APP + 3;
 /// If the page is not there by then, the window is shown without it.
 const LATE: usize = 1;
 const LATE_MS: u32 = 1500;
+/// If the page is still not there after this time, it is loaded once more, each time with twice the patience. After that it is not going to come.
+const AGAIN: usize = 2;
+const AGAIN_MS: u32 = 4000;
+const LOADS: u32 = 3;
+/// What drew the page has ended.
+const LOST: u32 = WM_APP + 4;
 
 const HTML: &str = include_str!("../assets/settings.html");
 
@@ -281,16 +287,20 @@ struct Window {
     controller: ICoreWebView2Controller,
     web: ICoreWebView2,
     news: (Sender<News>, Receiver<News>),
-    /// None: they are still being looked for. The page waits for them.
+    /// None: they are still being looked for. The page comes without them at first.
     mics: Option<Vec<String>>,
     /// The page is there.
     ready: bool,
+    /// How often it was loaded.
+    loads: u32,
     ear: Option<Ear>,
     hooks: Option<Hooks>,
     login: Option<tokio::task::AbortHandle>,
 }
 
 thread_local! {
+    /// The next page that is asked for is our own.
+    static OURS: Cell<bool> = const { Cell::new(false) };
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
 }
 
@@ -301,8 +311,30 @@ impl Window {
     }
 
     fn state(&self) {
-        if let Some(mics) = self.mics.as_ref().filter(|_| self.ready) {
-            self.say(&json!({"say": "state", "state": state_of(&self.app, mics)}));
+        if self.ready {
+            let mut state = state_of(&self.app, self.mics.as_deref().unwrap_or_default());
+            state["talk"]["looking"] = json!(self.mics.is_none());
+            self.say(&json!({"say": "state", "state": state}));
+        }
+    }
+
+    /// Load the page, and look later whether it has come.
+    fn load(&mut self) -> Result<()> {
+        self.ready = false;
+        self.loads += 1;
+        let html = CoTaskMemPWSTR::from(with_pictures(HTML).as_str());
+        OURS.set(true);
+        unsafe {
+            SetTimer(Some(self.hwnd), AGAIN, AGAIN_MS << (self.loads - 1), None);
+            Ok(self.web.NavigateToString(*html.as_ref().as_pcwstr())?)
+        }
+    }
+
+    /// An empty window is of no use to anybody: try again, and in the end say so instead.
+    fn load_again(&mut self) {
+        if self.loads >= LOADS || self.load().is_err() {
+            self.loads = LOADS + 1;
+            let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
     }
 
@@ -384,8 +416,12 @@ impl Window {
         match s("do") {
             "ready" => {
                 self.ready = true;
+                let _ = unsafe { KillTimer(Some(self.hwnd), AGAIN) };
                 self.state();
                 let _ = self.fit(m["scale"].as_f64().unwrap_or(1.0));
+            }
+            // there is something to see now
+            "drawn" => {
                 self.appear();
                 let _ = unsafe { SetForegroundWindow(self.hwnd) };
                 self.focus();
@@ -433,8 +469,9 @@ impl Window {
                     match done {
                         Ok(()) => connected(&app, &mics, "plan", first),
                         Err(e) => {
-                            let other = format!("{e:#}").contains("另一个账号");
-                            json!({"say": "failed", "why": if other { t("请选择「更换账号或工作区」", "Choose “Switch account or workspace”") } else { t("登录失败", "Sign-in failed") }})
+                            let why = format!("{e:#}");
+                            crate::say!("登录失败：{why}");
+                            json!({"say": "failed", "why": why_not(&why)})
                         }
                     }
                 }));
@@ -547,6 +584,34 @@ impl Window {
     }
 }
 
+/// Why a sign-in did not work, short enough for the one line there is for it. `why`: everything that is known about it.
+fn why_not(why: &str) -> String {
+    let known = [
+        ("另一个账号", "请选择「更换账号或工作区」", "Choose “Switch account or workspace”"),
+        ("等待登录超时", "等了太久没有登录，请再试一次", "It took too long, please try again"),
+        ("授权被拒绝", "你在网页上没有同意授权", "Access was not allowed in the browser"),
+        ("未授权使用订阅", "没有同意使用订阅，请重新登录并同意", "Please sign in again and allow the use of the plan"),
+        ("unsupported_country", "OpenAI 不支持当前网络所在的地区", "OpenAI does not support the region you are in"),
+        ("无法连接登录服务", "连不上登录服务，请检查网络或代理", "No connection, check the network or the proxy"),
+        ("无法获取登录服务的公钥", "连不上登录服务，请检查网络或代理", "No connection, check the network or the proxy"),
+        ("另一个进程占用", "另一个 SayHand 正在登录", "Another SayHand is signing in"),
+        ("无法监听本地端口", "本机收不到登录结果，可能被安全软件拦住", "The result can’t be received, security software may block it"),
+        ("无法写入", "登录信息无法保存到这台电脑", "The sign-in can’t be saved on this PC"),
+        ("无法读取", "这台电脑上的登录信息无法读取", "The sign-in saved on this PC can’t be read"),
+        ("登录结果", "登录结果没有通过检查，请再试一次", "The result could not be verified, please try again"),
+        ("登录服务返回", "登录结果没有通过检查，请再试一次", "The result could not be verified, please try again"),
+    ];
+    if let Some(k) = known.iter().find(|k| why.contains(k.0)) {
+        return t(k.1, k.2).into();
+    }
+    // a code tells those who help more than nothing
+    let after = |what: &str| why.split_once(what).map(|(_, s)| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').take(30).collect::<String>()).filter(|s| !s.is_empty());
+    match (after("HTTP "), after("登录失败：")) {
+        (Some(code), _) | (_, Some(code)) => format!("{}{code}{}", t("OpenAI 没有接受登录（", "OpenAI did not accept the sign-in ("), t("）", ")")),
+        _ => t("登录失败，请再试一次", "Sign-in failed, please try again").into(),
+    }
+}
+
 fn s_of(who: Who) -> &'static str {
     match who {
         Who::DeepSeek => "deepseek",
@@ -624,6 +689,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let _ = ShowWindow(h, SW_SHOW);
             with(&mut |x| x.appear());
         },
+        WM_TIMER if w.0 == AGAIN => {
+            let _ = unsafe { KillTimer(Some(h), AGAIN) };
+            with(&mut |x| {
+                if !x.ready {
+                    x.load_again();
+                }
+            });
+        }
+        LOST => with(&mut |x| x.load_again()),
         WM_SIZE => with(&mut |x| x.fill()),
         WM_SETFOCUS => with(&mut |x| x.focus()),
         WM_MOVE => with(&mut |x| drop(unsafe { x.controller.NotifyParentWindowPositionChanged() })),
@@ -719,7 +793,7 @@ fn inside(app: Arc<App>) -> Result<()> {
             return Err(e.context(t("无法打开设置窗口", "The settings window can’t be opened")));
         }
     };
-    WINDOW.set(Some(Window { app, hwnd, controller: controller.clone(), web: web.clone(), news: channel(), mics: None, ready: false, ear: None, hooks: None, login: None }));
+    WINDOW.set(Some(Window { app, hwnd, controller: controller.clone(), web: web.clone(), news: channel(), mics: None, ready: false, loads: 0, ear: None, hooks: None, login: None }));
     WINDOW.with_borrow(|x| {
         let x = x.as_ref().expect("just set");
         x.look_for_mics();
@@ -730,9 +804,9 @@ fn inside(app: Arc<App>) -> Result<()> {
         }
     });
     OPEN.store(hwnd.0 as isize, Ordering::SeqCst);
-    let html = CoTaskMemPWSTR::from(with_pictures(HTML).as_str());
+    // if that fails, it is tried again like a page that does not come
+    WINDOW.with_borrow_mut(|x| drop(x.as_mut().expect("just set").load()));
     unsafe {
-        web.NavigateToString(*html.as_ref().as_pcwstr())?;
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);
@@ -741,10 +815,15 @@ fn inside(app: Arc<App>) -> Result<()> {
         // the processes behind the page end with this
         let _ = controller.Close();
     }
-    if let Some(l) = WINDOW.take().and_then(|w| w.login) {
+    let window = WINDOW.take();
+    let never = window.as_ref().is_some_and(|w| w.loads > LOADS);
+    if let Some(l) = window.and_then(|w| w.login) {
         l.abort();
     }
     let _ = unsafe { DestroyWindow(hwnd) };
+    if never {
+        return Err(anyhow!(t("无法打开设置窗口", "The settings window can’t be opened")));
+    }
     Ok(())
 }
 
@@ -833,11 +912,24 @@ fn page(hwnd: HWND) -> Result<(ICoreWebView2Controller, ICoreWebView2)> {
             &mut token,
         )?;
         // our own page is the only one that is ever shown
-        let mut first = true;
         web.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                if !std::mem::take(&mut first) && let Some(args) = args {
+                if !OURS.take() && let Some(args) = args {
                     args.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        web.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                if let Some(args) = args {
+                    args.ProcessFailedKind(&mut kind)?;
+                }
+                // the others come back by themselves
+                if [COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED].contains(&kind) {
+                    let _ = PostMessageW(Some(hwnd), LOST, WPARAM(0), LPARAM(0));
                 }
                 Ok(())
             })),
@@ -857,6 +949,23 @@ fn page(hwnd: HWND) -> Result<(ICoreWebView2Controller, ICoreWebView2)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_says_why_a_sign_in_did_not_work() {
+        for (why, said) in [
+            ("登录的是另一个账号，原登录保持不变。更换账号请运行 sayhand login --new", "请选择「更换账号或工作区」"),
+            ("等待登录超时: deadline has elapsed", "等了太久没有登录，请再试一次"),
+            ("授权被拒绝", "你在网页上没有同意授权"),
+            ("无法连接登录服务: error sending request for url (https://auth.openai.com/)", "连不上登录服务，请检查网络或代理"),
+            ("换取凭据失败：HTTP 403 Forbidden unsupported_country_region_territory", "OpenAI 不支持当前网络所在的地区"),
+            ("换取凭据失败：HTTP 400 Bad Request invalid_grant", "OpenAI 没有接受登录（400）"),
+            ("登录失败：server_error", "OpenAI 没有接受登录（server_error）"),
+            ("登录结果校验失败: 签名无效", "登录结果没有通过检查，请再试一次"),
+            ("缺少 USERPROFILE", "登录失败，请再试一次"),
+        ] {
+            assert_eq!(why_not(why), said);
+        }
+    }
 
     #[test]
     fn the_page_needs_nothing_from_outside() {

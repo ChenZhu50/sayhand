@@ -190,7 +190,7 @@ const host = window.chrome && window.chrome.webview;
 const tell = (what, more) => host && host.postMessage({ do: what, ...more });
 
 // What the program says. lang: zh, en. rows: the switches on the first page, [{ id, name, value, options: [[value, name], …] }], name and options are keys of WORDS or shown as they are.
-// page: the one to begin with, if there is one. talk: { mode: key | open, needs: the account without which it cannot be open, key: "f8", name: "F8", mic: "", mics: ["…"] }. prefs: { lines: ["…"], most, log }: most is how long all of it may be; log: there is something to clear.
+// page: the one to begin with, if there is one. talk: { mode: key | open, needs: the account without which it cannot be open, key: "f8", name: "F8", mic: "", mics: ["…"], looking: the microphones are still being looked for }. prefs: { lines: ["…"], most, log }: most is how long all of it may be; log: there is something to clear.
 let state = null;
 // Where the user is. page: hello, first, mic, talk, ready, home, account, key, login, linked, voice, prefs. from: where "back" leads. who: the account being connected. pick: the list of microphones is open.
 let view = { page: "", from: "first", who: "deepseek", look: "", pick: false, setup: false, busy: false, wrong: "", sure: "", said: "", grab: false, grabbed: "" };
@@ -237,7 +237,7 @@ const bars = () => el("span", { class: "bars", "aria-hidden": "true" }, Array.fr
 
 function mics() {
   const t = state.talk;
-  if (!t.mics.length) return el("p", { class: "bad", id: "nomic" }, w("nomic"));
+  if (!t.mics.length) return !t.looking && el("p", { class: "bad", id: "nomic" }, w("nomic"));
   return el("div", { class: "rows many", role: "group", "aria-label": w("mic") }, ["", ...t.mics].map((m, i) =>
     el("button", { class: "row" + chosen("mic" + i), id: "mic-" + i, "aria-pressed": String(m === t.mic), onclick: () => { t.mic = m; choose("mic", m, "", "mic" + i); } }, el("span", { class: "fill" }, m || w("mics")), m === t.mic && [bars(), icon("on")])));
 }
@@ -252,7 +252,7 @@ const hotkey = () => el("button", { class: "row" + (state.talk.mode === "key" ? 
 function micRow() {
   const t = state.talk;
   return el("button", { class: "row", id: "mic", "aria-expanded": String(view.pick), onclick: () => move({ pick: !view.pick }) }, el("span", {}, w("mic")), el("span", { id: "quiet", style: "font-size:14px;color:var(--bad)" }),
-    el("span", { class: "note" }, t.mics.length ? t.mic || w("mics") : w("nomic")), el("span", { class: "turn" + (view.pick ? " up" : ""), html: ICON.down, style: "display:grid" }));
+    el("span", { class: "note" }, t.mics.length ? t.mic || w("mics") : t.looking ? "" : w("nomic")), el("span", { class: "turn" + (view.pick ? " up" : ""), html: ICON.down, style: "display:grid" }));
 }
 function micList() {
   const t = state.talk, pick = (m, i) => { t.mic = m; choose("mic", m, "", "mic" + i); };
@@ -624,7 +624,12 @@ const SAYS = {
     choose("key", m.key, "", "hot");
   },
 };
-host?.addEventListener("message", (e) => SAYS[e.data.say]?.(e.data));
+let drawn = false;
+host?.addEventListener("message", (e) => {
+  SAYS[e.data.say]?.(e.data);
+  // the window is shown now, and not before there is something in it
+  if (state && !drawn) { drawn = true; tell("drawn"); }
+});
 addEventListener("keydown", (e) => {
   if (view.grab) return e.preventDefault(); // the program looks at it
   if (e.key === "Escape" && view.pick) return move({ pick: false });
