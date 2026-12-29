@@ -185,6 +185,21 @@ async fn esc_twice_forgets_what_is_being_said() {
     assert!(r.a.flights.is_empty());
 }
 
+/// Paused, and then only typed to: if the user changes to listening all the time now, the microphone stays closed. Not so once they have talked.
+#[tokio::test]
+async fn a_typed_line_is_no_wish_to_be_heard() {
+    let mut r = held_in_pieces("off-held");
+    r.a.off = false;
+    r.a.on_guard(GuardEv::Session(false));
+    assert!(r.a.session.is_none() && r.a.face().off);
+    // there is no money left, so no test opens the microphone or looks at the real screen
+    r.a.ledger.charge("model", 2.0, json!({}));
+    r.type_in("打开记事本");
+    assert!(r.a.face().off);
+    r.a.on_talk(true);
+    assert!(!r.a.face().off);
+}
+
 #[tokio::test]
 async fn sentences_keep_their_order() {
     let mut r = held("order", None);

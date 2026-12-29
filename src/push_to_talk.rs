@@ -193,6 +193,7 @@ impl Agent {
             return;
         }
         let Some(transcriber) = transcriber.clone() else { return };
+        self.off = false;
         if self.session.is_none() {
             self.open_session();
             if self.session.is_none() {
@@ -462,10 +463,12 @@ impl Agent {
             Typed::Line(words) => {
                 if self.session.is_none() {
                     // whoever has switched the listening off does not want the microphone because of a typed line
+                    let off = self.off;
                     self.quiet = !self.whole();
                     self.reopen = None;
                     self.task.whole = true;
                     self.open_session();
+                    self.off = off;
                 }
                 if self.session.is_some() {
                     self.talk_begins(true, None, Some(Ok(words)));

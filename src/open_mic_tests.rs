@@ -413,6 +413,79 @@ async fn a_yes_is_not_taken_for_one_before_the_sentence_is_over() {
     assert!(r.a.confirm.is_none());
 }
 
+/// After every change of the settings the work begins anew, and listens again only if this is not so.
+#[tokio::test]
+async fn whoever_has_switched_the_listening_off_is_not_listened_to_until_they_want_it() {
+    let begin = |name: &str, live: bool| {
+        let mut r = if live { rig(name) } else { open(name) };
+        r.a.off = false;
+        // no test opens the real one
+        r.a.opts.source = Source::Mic("no such microphone".into());
+        r
+    };
+    for live in [true, false] {
+        let mut r = begin(&format!("off-{live}"), live);
+        assert!(r.a.face().live && !r.a.face().off);
+        r.a.on_guard(GuardEv::Halt);
+        assert!(!r.a.face().off, "that ends what is being done, and what comes with it ends the listening");
+        r.a.on_guard(GuardEv::Session(false));
+        let f = r.a.face();
+        assert!(f.off && !f.open && !f.mic);
+        // a typed line is worked on, but it is no reason to listen. There is no money left, so no test looks at the real screen
+        r.a.ledger.charge("model", 2.0, json!({}));
+        r.a.on_typed(crate::console_input::Typed::Line("打开记事本".into()));
+        assert!(r.a.quiet && r.a.face().off);
+        r.a.quiet = false;
+        // the button beside the line
+        r.a.on_guard(GuardEv::Front(Press::Mic));
+        assert!(!r.a.face().off);
+
+        // the hotkey does both
+        let mut r = begin(&format!("off-key-{live}"), live);
+        r.a.on_guard(GuardEv::Toggle);
+        assert!(r.a.face().off);
+        r.a.on_guard(GuardEv::Toggle);
+        assert!(!r.a.face().off);
+        // while the connection is gone it wants to listen all the same, unless it is switched off then
+        (r.a.session, r.a.reopen) = (None, Some(Instant::now() + Duration::from_secs(60)));
+        assert!(r.a.face().lost && !r.a.face().off);
+        r.a.on_guard(GuardEv::Toggle);
+        assert!(r.a.face().off && !r.a.face().lost);
+
+        // what has gone wrong is why the settings are changed, and then it goes on
+        let mut r = begin(&format!("off-wrong-{live}"), live);
+        r.a.on_listen(ListenEv::Down { error: Some("401 invalid_api_key".into()) });
+        assert!(r.a.session.is_none() && !r.a.face().off);
+    }
+    // nobody has been there for long
+    let mut r = begin("off-away", true);
+    let long_ago = Instant::now() - Duration::from_secs(r.a.cfg.session.away_s + 1);
+    (r.a.last_voice, r.a.task.touched, r.a.task.last_heard) = (long_ago, long_ago, long_ago);
+    r.a.on_tick();
+    assert!(r.a.session.is_none() && r.a.face().off);
+}
+
+/// The whole of the work, from the first moment to the last.
+#[tokio::test]
+async fn work_that_begins_switched_off_opens_no_microphone() {
+    for begins in [false, true] {
+        let mut r = open(&format!("off-begins-{begins}"));
+        (r.a.session, r.a.opts.autostart, r.a.off) = (None, begins, !begins);
+        r.a.opts.source = Source::Mic("no such microphone".into());
+        // it takes the agent with it, and the rig wants to clean up after itself
+        let r = std::mem::ManuallyDrop::new(r);
+        let (a, rx) = unsafe { (std::ptr::read(&r.a), std::ptr::read(&r._ev)) };
+        let tx = a.tx.clone();
+        let user = async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = tx.send(Ev::Leave);
+        };
+        tokio::join!(a.run(rx), user);
+        assert_eq!(r.written().contains("NoMic"), begins, "it has tried to open one");
+        let _ = std::fs::remove_dir_all(&r.dir);
+    }
+}
+
 #[tokio::test]
 async fn it_stays_open_and_remembers_the_last_lines() {
     let mut r = open("open-lines");

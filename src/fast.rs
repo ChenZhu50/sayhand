@@ -9,7 +9,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// So many answers in a row at the usual speed, although "fast" was asked for. A few mean only that OpenAI was busy just then.
@@ -20,8 +19,8 @@ const AGAIN: Duration = Duration::from_secs(15 * 60);
 
 /// When the settings were opened last. Whoever does that may have changed something in the account just before.
 static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
-/// The user wants it tried again although it was refused.
-static DOUBTED: AtomicBool = AtomicBool::new(false);
+/// At these addresses, with these models, the user wants it tried again although it was refused.
+static DOUBTED: Mutex<Vec<(String, String)>> = Mutex::new(vec![]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -165,7 +164,7 @@ pub fn kept(plan: bool, url: &str, model: &str) -> Option<Why> {
 pub fn forget_kept(url: &str, model: &str) {
     for plan in [true, false] {
         if kept(plan, url, model).is_some() {
-            DOUBTED.store(true, Ordering::Relaxed);
+            DOUBTED.lock().unwrap().push((url.into(), model.into()));
             // only to be shown: it is asked for all the same
             let _ = keep(plan, url, model, None);
         }
@@ -174,7 +173,10 @@ pub fn forget_kept(url: &str, model: &str) {
 
 /// Whether the plan was without it so far, so that a sign-in from before may not know of a larger one. Asked once for every run.
 pub fn doubted(url: &str, model: &str) -> bool {
-    DOUBTED.swap(false, Ordering::Relaxed) || matches!(kept(true, url, model), Some(Why::Refused | Why::Missing))
+    let mut all = DOUBTED.lock().unwrap();
+    let before = all.len();
+    all.retain(|(u, m)| u != url || m != model);
+    all.len() < before || matches!(kept(true, url, model), Some(Why::Refused | Why::Missing))
 }
 
 fn opened_since(t: Instant) -> bool {

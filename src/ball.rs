@@ -636,8 +636,8 @@ thread_local! {
 extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_LBUTTONDOWN | WM_RBUTTONUP => {
-            let mut p = POINT::default();
-            if unsafe { GetCursorPos(&mut p) }.is_ok() {
+            let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+            if unsafe { ClientToScreen(h, &mut p) }.as_bool() {
                 PRESSED.set(Some((p.x, p.y, m == WM_RBUTTONUP)));
             }
             LRESULT(0)
@@ -1037,10 +1037,13 @@ impl Stage {
             while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
                 unsafe { DispatchMessageW(&m) };
             }
-            if let Some((x, y, right)) = PRESSED.take()
-                && let Some(p) = self.buttons.at(x, y)
-            {
-                self.on(Cmd::Pressed(if right { Press::Menu } else { p }));
+            if let Some((x, y, right)) = PRESSED.take() {
+                match self.buttons.at(x, y) {
+                    Some(p) => self.on(Cmd::Pressed(if right { Press::Menu } else { p })),
+                    // only its shadow is there
+                    None if !right => self.stop_typing(),
+                    None => {}
+                }
             }
             self.settle();
             self.hover();
@@ -1110,6 +1113,11 @@ impl Stage {
             }
             Cmd::Hint(text) => self.state.hint = Some((text, now)),
             Cmd::Pressed(Press::Ball) => self.type_now(),
+            Cmd::Pressed(Press::Field) => {
+                if let Some(b) = &self.typing {
+                    b.focus();
+                }
+            }
             Cmd::Pressed(Press::Stop) => {
                 self.stop_typing();
                 self.state.stop(now);
@@ -1254,7 +1262,9 @@ impl Stage {
             }
             return;
         };
-        self.glass.take_clicks(self.state.engine != Engine::On);
+        // the hook finds out what is pressed, but it is only there while the work is; and while the user types it leaves the strip alone, so
+        // what is pressed beside the text would go through to the window behind
+        self.glass.take_clicks(self.state.engine != Engine::On || look.typing.is_some());
         if self.look.as_ref() == Some(&look) {
             return;
         }
@@ -1761,7 +1771,11 @@ mod tests {
         };
         let short = size(e);
         let typed = |n: usize| {
+            let there = || unsafe { SendMessageW(e, WM_GETTEXTLENGTH, None, None) }.0 as usize;
+            let all = there() + n;
             (0..n).for_each(|_| send(e, WM_CHAR, '字' as usize));
+            // the two seconds for the focus come first
+            assert!(until(&|| (there() == all).then(HWND::default)).is_some());
             std::thread::sleep(Duration::from_millis(400));
             size(e)
         };
@@ -1780,6 +1794,99 @@ mod tests {
         send(e, WM_KEYDOWN, 0x1B);
         assert!(until(&|| (line().is_none() && !crate::type_box::is_open()).then(HWND::default)).is_some());
         assert!(rx.try_recv().is_err());
+        ball.quit();
+    }
+
+    /// While the user types, a press on the ball or the edge of the strip went through to the window behind: the menu of the desktop opened, and
+    /// the line was gone. Also with real windows on a desktop of its own.
+    #[test]
+    #[ignore]
+    fn what_is_pressed_beside_the_line_stays_with_us() {
+        use windows::Win32::System::StationsAndDesktops::*;
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let mut name = [0u16; 64];
+        unsafe {
+            let d = GetThreadDesktop(GetCurrentThreadId()).unwrap();
+            GetUserObjectInformationW(HANDLE(d.0), UOI_NAME, Some(name.as_mut_ptr().cast()), 128, None).unwrap();
+        }
+        assert!(!String::from_utf16_lossy(&name).starts_with("Default"), "not where the user is");
+        let ((tx, rx), buttons) = (channel(), StopButton::default());
+        let ball = Ball::start(buttons.clone(), move |w| drop(tx.send(w))).unwrap();
+        ball.engine(Engine::Starting);
+        ball.told(Front::Face(Face { live: true, open: true, up: true, ..Default::default() }));
+        let wait = || std::thread::sleep(Duration::from_millis(1200));
+        wait();
+        let glass = unsafe { FindWindowW(w!("sayhand ball"), None) }.unwrap();
+        let through = || unsafe { GetWindowLongW(glass, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0 != 0;
+        let edit = || unsafe { FindWindowExW(FindWindowW(w!("sayhand line"), None).ok(), None, w!("EDIT"), None) }.ok();
+        let rect = |h| unsafe {
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).unwrap();
+            r
+        };
+        let post = |h, m, c: usize, x: i32, y: i32| unsafe { PostMessageW(Some(h), m, WPARAM(c), LPARAM((y << 16 | x & 0xFFFF) as isize)) }.unwrap();
+        // a press at this place of the desktop, on the window that gets it there
+        let press = |x: i32, y: i32, right: bool| {
+            let (h, mut p) = (unsafe { WindowFromPoint(POINT { x, y }) }, POINT { x, y });
+            let _ = unsafe { ScreenToClient(h, &mut p) };
+            for m in if right { [WM_RBUTTONDOWN, WM_RBUTTONUP] } else { [WM_LBUTTONDOWN, WM_LBUTTONUP] } {
+                post(h, m, 0, p.x, p.y);
+            }
+            h
+        };
+        assert!(through() && buttons.at(rect(glass).left, 0).is_none(), "else the hook is all there is");
+        ball.pressed(Press::Ball);
+        wait();
+        let (e, k) = (edit().expect("the line opens"), rect(glass));
+        let r = rect(e);
+        let mid = (r.top + r.bottom) / 2;
+        assert!(!through() && crate::type_box::is_open());
+        for c in "写到一半".encode_utf16() {
+            post(e, WM_CHAR, c as usize, 1, 0);
+        }
+        // the ball at the left, and the edge above and below the text
+        let edge = (r.left - 25, mid);
+        assert!(k.left < edge.0 && buttons.at(edge.0, edge.1) == Some(Press::Field));
+        for (x, y) in [edge, (r.left + 20, r.top - 5), (r.left + 20, r.bottom + 5)] {
+            assert_eq!(press(x, y, true), glass, "nothing behind it gets the press");
+            assert!(matches!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Wish::Press(Press::Menu)));
+        }
+        // the menu takes the focus, and the line waits for it
+        let line = unsafe { FindWindowW(w!("sayhand line"), None) }.unwrap();
+        let typed = || {
+            let mut b = [0u16; 32];
+            let n = unsafe { SendMessageW(e, WM_GETTEXT, Some(WPARAM(32)), Some(LPARAM(b.as_mut_ptr() as isize))) }.0;
+            String::from_utf16_lossy(&b[..n as usize])
+        };
+        crate::type_box::menu_opens();
+        post(line, WM_ACTIVATE, WA_INACTIVE as usize, 0, 0);
+        wait();
+        assert!(edit() == Some(e) && typed() == "写到一半");
+        // in the text itself Windows opens its own, with everything one expects there
+        assert_eq!(press(r.left + 10, mid, true), e);
+        wait();
+        let menu = unsafe { FindWindowW(w!("#32768"), None) }.expect("the menu of the field");
+        let names: Vec<String> = unsafe {
+            let m = HMENU(SendMessageW(menu, 0x01E1, None, None).0 as *mut _);
+            let name = |i| {
+                let mut b = [0u16; 64];
+                let n = GetMenuStringW(m, i, Some(&mut b), MF_BYPOSITION);
+                String::from_utf16_lossy(&b[..n as usize])
+            };
+            (0..GetMenuItemCount(Some(m)) as u32).map(name).collect()
+        };
+        println!("{names:?}");
+        assert!(names.iter().any(|n| n.contains("&P")), "paste: {names:?}");
+        let at = rect(menu);
+        assert!(crate::type_box::menu_at(at.left + 20, at.bottom - 10) && !crate::type_box::menu_at(edge.0, edge.1));
+        post(e, WM_CANCELMODE, 0, 0, 0);
+        wait();
+        // something was picked in ours: the user goes there
+        crate::type_box::menu_closed(HWND::default(), true);
+        wait();
+        assert!(edit().is_none() && !crate::type_box::is_open() && through());
+        assert!(rx.try_recv().is_err(), "and what was half written is not sent");
         ball.quit();
     }
 

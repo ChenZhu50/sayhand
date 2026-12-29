@@ -955,6 +955,8 @@ pub struct Agent {
     halted: bool,
     /// The user has stopped everything; until they say something new nothing is begun.
     stopped: bool,
+    /// Nobody listens until the user wants it again, see `Face::off`.
+    off: bool,
     acting: Option<Acting>,
     pub ink: Ink,
     /// Set while the answer in `acting` draws.
@@ -1060,7 +1062,7 @@ impl Agent {
         let Parts { cfg, view, log, ledger, vision, store, pages, generation, next, tip, jobs, tx, ink, opts, hearing, memory } = p;
         // tests must not depend on what the user is doing meanwhile
         let drags: fn() -> bool = if opts.sim.is_some() || cfg!(test) { || false } else { || crate::input::real_buttons_held(&[]) };
-        let practice = !opts.execute && opts.sim.is_none();
+        let (practice, off) = (!opts.execute && opts.sim.is_none(), !opts.autostart);
         let news = tx.clone();
         let tracker = Tracker::start(store.clone(), ink.watch.clone(), move |n| news.send(Ev::Track(n)).is_ok());
         Self {
@@ -1112,6 +1114,7 @@ impl Agent {
             was_done: None,
             halted: false,
             stopped: false,
+            off,
             acting: None,
             ink,
             marking: None,
@@ -1199,6 +1202,8 @@ impl Agent {
             tokio::select! {
                 Some(ev) = rx.recv() => {
                     if matches!(ev, Ev::Leave) {
+                        // what the user did last counts for whatever comes after this
+                        self.show_bar();
                         break;
                     }
                     self.on(ev)
@@ -1416,6 +1421,7 @@ impl Agent {
             bar: self.bar(),
             open: s.is_some(),
             up,
+            off: self.off,
             live,
             hears: self.recording() || self.coming || up && matches!(self.hearing, Hearing::Always { .. }) && self.monitor.voice(),
             mic: if live { up } else { self.recording() },
@@ -1452,6 +1458,7 @@ impl Agent {
     // ---- session ----
 
     fn open_session(&mut self) {
+        self.off = false;
         self.live_decisions = Default::default();
         if self.ledger.exhausted() {
             say!("已达到费用上限（[budget]）");
@@ -3873,8 +3880,12 @@ impl Agent {
         match g {
             GuardEv::Toggle if self.quiet => self.on_guard(GuardEv::Session(true)),
             GuardEv::Toggle => match self.session {
-                Some(_) => self.close_session(HOTKEY),
+                Some(_) => {
+                    self.off = true;
+                    self.close_session(HOTKEY)
+                }
                 None if self.reopen.take().is_some() => {
+                    self.off = true;
                     self.stop_task(HOTKEY);
                     say!("○ 停止重连");
                 }
@@ -3907,6 +3918,7 @@ impl Agent {
                 }
             }
             GuardEv::Session(false) => {
+                self.off = true;
                 if self.reopen.take().is_some() {
                     self.stop_task(HOTKEY);
                 }
@@ -4299,6 +4311,8 @@ impl Agent {
                 self.trouble(Trouble::Budget);
             } else if calm && !waiting && self.cfg.session.away_s > 0 && !self.open_mic() && self.away() > Duration::from_secs(self.cfg.session.away_s) {
                 // silence alone says nothing: the user may be reading or working
+                // where a key is held nobody was listening anyway
+                self.off |= !matches!(self.hearing, Hearing::Held(_));
                 self.close_session("长时间无活动");
             }
         }

@@ -58,6 +58,8 @@ pub struct Face {
     /// A session is there; and it has got so far that something can be said or typed.
     pub open: bool,
     pub up: bool,
+    /// Nobody is to be listened to until the user says so: they have switched it off, or were away for long.
+    pub off: bool,
     /// It listens all the time, not only while the key is held.
     pub live: bool,
     /// The user is talking.
@@ -72,6 +74,13 @@ pub struct Face {
     pub lost: bool,
     /// The display in use: x, y, width, height; and its scaling.
     pub place: Option<([i32; 4], f32)>,
+}
+
+impl Face {
+    /// It listens without a key being held, or will as soon as the connection is there again.
+    pub fn listens(&self) -> bool {
+        self.live && (self.open || self.lost)
+    }
 }
 
 pub enum Front {

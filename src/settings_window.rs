@@ -106,10 +106,13 @@ pub fn complain(what: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(what), w!("SayHand"), MB_OK | MB_ICONERROR) };
 }
 
+/// Where it is written what is sent to whom, in Chinese and in English. The Chinese heading is "隐私".
+const PRIVACY: [&str; 2] = ["https://github.com/Lenfaa/SayHand/blob/main/README.md#%E9%9A%90%E7%A7%81", "https://github.com/Lenfaa/SayHand/blob/main/README.en.md#privacy"];
+
 /// Opens in the browser of the user. The page only names what it wants, it cannot name an address.
 pub fn show(what: &str) {
     let url = match what {
-        "privacy" => t(concat!("https://github.com/Lenfaa/SayHand", "/blob/main/README.zh-CN.md#%E9%9A%90%E7%A7%81"), concat!("https://github.com/Lenfaa/SayHand", "/blob/main/README.md#privacy")),
+        "privacy" => t(PRIVACY[0], PRIVACY[1]),
         "key-deepseek" => "https://platform.deepseek.com/api_keys",
         "key-api" => "https://platform.openai.com/api-keys",
         "pay-deepseek" => "https://platform.deepseek.com/top_up",
@@ -1100,6 +1103,20 @@ fn page(hwnd: HWND) -> Result<(ICoreWebView2Controller, ICoreWebView2)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn privacy_opens_the_text_in_the_language_of_the_user() {
+        let read = |name: &str| std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap().replace("\r\n", "\n");
+        for (url, name, end, heading) in [(PRIVACY[0], "README.md", "隐私", "## 隐私"), (PRIVACY[1], "README.en.md", "privacy", "## Privacy")] {
+            let url = reqwest::Url::parse(url).unwrap();
+            assert_eq!(url.path(), format!("/Lenfaa/SayHand/blob/main/{name}"));
+            // as a browser writes the heading into the address
+            let mut same = url.clone();
+            same.set_fragment(Some(end));
+            assert_eq!(url, same);
+            assert!(read(name).contains(&format!("\n{heading}\n")), "{name}");
+        }
+    }
 
     #[test]
     fn it_says_why_a_sign_in_did_not_work() {

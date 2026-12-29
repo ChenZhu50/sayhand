@@ -93,11 +93,13 @@ pub struct Core {
     ours: u8,
     /// Buttons whose press was hidden, so the release has to be hidden too.
     hidden: u8,
+    /// This press is on a menu that belongs to what the user types for us.
+    on_our_menu: bool,
 }
 
 impl Core {
     pub fn new(toggle: Combo, confirm: Combo, lease: Arc<Lease>, marks: Watch, stop: StopButton) -> Self {
-        Self { toggle, confirm, lease, marks, stop, last_esc: None, swallowed: None, talk: None, talking: None, chord: None, ours: 0, hidden: 0 }
+        Self { toggle, confirm, lease, marks, stop, last_esc: None, swallowed: None, talk: None, talking: None, chord: None, ours: 0, hidden: 0, on_our_menu: false }
     }
 
     /// The user holds this to talk, see `keys::to_hold`.
@@ -249,6 +251,10 @@ impl Core {
                 (None, Verdict { hide, warp: None })
             }
             Mouse::Button(b, true) => {
+                // such as paste. It may lie on our buttons, and what is typed for us is no takeover
+                if self.on_our_menu {
+                    return (None, Verdict::default());
+                }
                 // while the pointer is on loan the user's mouse is where it was borrowed
                 let hand = self.lease.home().unwrap_or(at);
                 if b <= 1 && let Some(p) = self.stop.at(hand.0, hand.1) {
@@ -349,6 +355,8 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
         let v = STATE.with_borrow_mut(|s| {
             let (Some((core, sink)), Some(ev)) = (s, ev) else { return Verdict::default() };
             let now = Instant::now();
+            // whoever opens a menu anywhere else leaves the line they type in, and that closes it
+            core.on_our_menu = matches!(ev, Mouse::Button(0 | 1, true)) && crate::type_box::is_open() && crate::type_box::menu_at(m.pt.x, m.pt.y);
             core.clicked(ev, injected, now).into_iter().for_each(&mut *sink);
             let (g, v) = core.mouse(ev, (m.pt.x, m.pt.y), injected, now);
             if let Some(g) = g {
@@ -459,6 +467,28 @@ mod tests {
         c.c.lease.end();
         c.c.lease.begin(|| (500, 500), Duration::from_secs(5));
         assert_eq!(c.c.mouse(press, (110, 110), false, t).0, Some(GuardEv::Takeover(Touch::Button, None)), "our click is there, not the user's hand");
+    }
+
+    /// Paste is picked from a menu that may lie on our buttons. That is no takeover either: it is for the line the user types to us.
+    #[test]
+    fn the_menu_of_the_line_gets_its_clicks() {
+        let stop = StopButton::default();
+        stop.set_all(vec![(Press::Mic, [160, 100, 200, 144]), (Press::Field, [0, 100, 200, 144])]);
+        let (mut c, t) = (with(Watch::default(), stop), Instant::now());
+        let hidden = || Verdict { hide: true, warp: None };
+        for (b, at, meant) in [(0, (170, 110), Some(GuardEv::Front(Press::Mic))), (1, (170, 110), Some(GuardEv::Front(Press::Menu))), (0, (170, 200), Some(GuardEv::Takeover(Touch::Button, Some((170, 200)))))] {
+            let v = if at.1 < 144 { hidden() } else { Verdict::default() };
+            assert_eq!(c.c.mouse(Mouse::Button(b, true), at, false, t), (meant, v));
+            c.c.mouse(Mouse::Button(b, false), at, false, t);
+            c.c.on_our_menu = true;
+            assert_eq!(c.c.mouse(Mouse::Button(b, true), at, false, t), (None, Verdict::default()));
+            assert_eq!(c.c.mouse(Mouse::Button(b, false), at, false, t), (None, Verdict::default()));
+            c.c.on_our_menu = false;
+        }
+        for b in [0, 1] {
+            assert_eq!(c.c.mouse(Mouse::Button(b, true), (20, 110), false, t), (None, Verdict::default()), "the strip gets its clicks itself");
+            c.c.mouse(Mouse::Button(b, false), (20, 110), false, t);
+        }
     }
 
     #[test]
