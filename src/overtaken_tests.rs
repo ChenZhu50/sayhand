@@ -360,3 +360,41 @@ async fn a_place_that_is_not_on_the_picture_is_not_pressed_at_its_edge() {
     let a = r.a.acting.as_ref().unwrap();
     assert!(a.queue.is_empty() && a.closed && r.presses() == ["click(1919, 1079)"], "the edge itself is a place like any other");
 }
+
+/// The user allows the fast tier in the meantime, or gets a larger plan. Nobody may have to sign in again for that.
+#[tokio::test]
+async fn the_fast_tier_is_found_again_when_the_account_has_got_it() {
+    use crate::fast::{Why, kept, settings_opened};
+    let mut r = alone("fast-again");
+    // what is found out is kept for the whole test run
+    r.a.cfg.provider.url = "https://fast-again.test/v1".into();
+    let has = |why| kept(false, "https://fast-again.test/v1", "gpt-6.1-terra") == why;
+    let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let yes = allowed.clone();
+    let mut asked = r
+        .on_a_line(move |q| {
+            let no = json!({"type": "error", "status": 400, "error": {"type": "invalid_request_error", "param": "service_tier", "message": "The requested service tier is not allowed for this project."}});
+            Some(if q.get("service_tier").is_some() && !yes.load(Ordering::Relaxed) { vec![(0, no)] } else { stream(&[("done", json!({}))], 20) })
+        })
+        .await;
+    let tiers = |all: &[Value]| all.iter().map(|q| q["service_tier"].as_str().map(String::from)).collect::<Vec<_>>();
+    let fast = || Some("fast".to_string());
+    r.hear("看一下左边", 0.9, 0.9);
+    r.until("the first end", |r| r.a.task.finished.is_some() && r.a.flights.is_empty() && has(Some(Why::Refused))).await;
+    let all = all_of(&mut asked);
+    assert_eq!(tiers(&all), [fast(), None], "{}", r.written());
+    assert!(all[0]["input"] == all[1]["input"] && r.a.line_failures == 0 && lines(&r, "ask").len() == 1, "for the user it was one question");
+    allowed.store(true, Ordering::Relaxed);
+    r.hear("再看右边", 0.9, 0.9);
+    r.until("the second end", |r| r.a.task.finished.is_some() && r.a.flights.is_empty()).await;
+    assert!(tiers(&all_of(&mut asked)).iter().all(Option::is_none) && has(Some(Why::Refused)), "nobody can know of it yet");
+    settings_opened();
+    let line = r.a.vision.line.clone().unwrap();
+    let before = line.number();
+    r.until("a new connection", |_| line.number().is_some_and(|n| Some(n) != before)).await;
+    assert!(r.a.head.is_none() && has(Some(Why::Refused)), "the settings say what is known, until it is known better");
+    r.hear("再看中间", 0.9, 0.9);
+    r.until("the third end", |r| r.a.task.finished.is_some() && r.a.flights.is_empty() && has(None)).await;
+    let all = all_of(&mut asked);
+    assert!(all.len() == 1 && tiers(&all) == [fast()] && all[0]["previous_response_id"].is_null(), "{}", r.written());
+}

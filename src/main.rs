@@ -22,6 +22,7 @@ mod conversation;
 mod crops;
 mod displays;
 mod executor;
+mod fast;
 mod frame;
 mod frame_history;
 mod hearing;
@@ -217,11 +218,16 @@ async fn authorize(cfg: &config::Config) -> Result<Auth> {
     }
     let p = chatgpt::Plan::open()?;
     println!("使用 ChatGPT 订阅，用量：{}", chatgpt::USAGE);
+    if fast::doubted(&b.url, &b.model) {
+        // the account may have more by now. Nobody waits long for it, but it is never broken off: the old sign-in is used up by it
+        let p = p.clone();
+        let _ = tokio::time::timeout(Duration::from_secs(5), tokio::spawn(async move { p.renew_early().await })).await;
+    }
     match p.models().await {
         Ok(all) if !all.iter().any(|(id, _)| *id == b.model) => {
             bail!("订阅中没有模型 {}，可用：{}", b.model, all.into_iter().map(|m| m.0).collect::<Vec<_>>().join("、"));
         }
-        Ok(_) => {}
+        Ok(_) => p.fast.listed(p.lists_fast(&b.model)),
         Err(e) if p.stopped().is_some() => return Err(e),
         // the list is only asked for to say early what is wrong
         Err(e) => println!("{e:#}"),
@@ -324,7 +330,7 @@ fn check(cfg: &config::Config) -> Result<()> {
     match (cfg.duplex(), cfg.transcriber()) {
         (Some(l), _) => println!("语音：{}（{}），{}，{}", l.model, if l.watch { "音频和屏幕" } else { "仅音频" }, l.url, key(&l.key_env)),
         (None, Ok(Some(t))) => {
-            let how = if cfg.hears_all() { "直接说话".into() } else { format!("按住 {}", keys::pretty(&cfg.hotkeys.talk)) };
+            let how = if cfg.hears_all() { "持续聆听".into() } else { format!("按住 {}", keys::pretty(&cfg.hotkeys.talk)) };
             println!("语音：{how}，{} {}，{}，{}", t.api.name(), t.model, t.url, key(&t.key_env))
         }
         (None, Ok(None)) => println!("语音：无，仅支持文字输入"),
@@ -575,7 +581,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
             Hearing::Always { live, .. } => println!("语音：{}（{}）", live.model, if live.watch { "音频和屏幕持续传输" } else { "音频持续传输" }),
             Hearing::Held(Some(s)) => println!("语音：按住 {}，{}；也可在终端输入", keys::pretty(&cfg.hotkeys.talk), s.name()),
             Hearing::Held(None) => println!("语音：不可用，请在终端输入"),
-            Hearing::Open(s) => println!("语音：直接说话，{}；没有人说话时不联网", s.name()),
+            Hearing::Open(s) => println!("语音：持续聆听，{}；没有人说话时不联网", s.name()),
         }
         println!("模式：{}", if execute { "执行" } else { "仅记录" });
         if execute && !input::we_are_elevated() {
@@ -600,7 +606,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
         }
     }
     let shown: Vec<_> = view.displays().iter().map(|d| format!("{}x{} at {},{} {}%", d.w, d.h, d.x, d.y, d.scale)).collect();
-    log.ev("start", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "provider": cfg.provider.name, "model": cfg.provider.model, "tier": cfg.provider.tier, "effort": cfg.provider.effort, "whole": whole, "execute": execute, "autostart": autostart, "elevated": input::we_are_elevated(), "displays": shown}));
+    log.ev("start", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "provider": cfg.provider.name, "model": cfg.provider.model, "tier": cfg.provider.tier, "fast_listed": vision.auth.plan().and_then(|p| p.lists_fast(&cfg.provider.model)), "effort": cfg.provider.effort, "whole": whole, "execute": execute, "autostart": autostart, "elevated": input::we_are_elevated(), "displays": shown}));
     log.ev("settings", cfg.for_the_log());
     if sim.is_none() && screens {
         println!("显示器：{}，跟随前台窗口", view.displays().len());

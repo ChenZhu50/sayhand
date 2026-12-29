@@ -138,7 +138,7 @@ impl Agent {
         match &self.hearing {
             Hearing::Held(Some(_)) => format!("按住 {} 说话或{typing}", keys::pretty(&self.cfg.hotkeys.talk)),
             Hearing::Held(None) => typing.into(),
-            Hearing::Always { .. } | Hearing::Open(_) => "直接说话".into(),
+            Hearing::Always { .. } | Hearing::Open(_) => "持续聆听".into(),
         }
     }
 

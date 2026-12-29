@@ -275,6 +275,18 @@ impl Line {
         r
     }
 
+    /// Take a new connection for what comes next, if nothing is under way: this one goes by what was allowed when it was made.
+    pub fn replace(&self) {
+        {
+            let mut s = self.state.lock().unwrap();
+            if s.out.is_none() || !s.lanes.is_empty() {
+                return;
+            }
+            (s.out, s.born) = (None, None);
+        }
+        self.open();
+    }
+
     /// Give this connection up. The next one gets another number.
     pub fn cut(&self) {
         let number = self.state.lock().unwrap().number;

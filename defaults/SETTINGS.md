@@ -67,7 +67,7 @@ Preferences and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
 - `model` (`"gpt-6.1-terra"`, `"deepseek-flash"`): the model. It must be able to see images.
 - `effort` (`"none"`): how long it thinks before each step. GPT: `none`, `low`, `medium`, `high`. DeepSeek: `none`, `low`, `high`, `max`. Higher is slower.
 - `think` (`"medium"`, `"high"`): how long it thinks before the first step when that needs a plan. `none` turns it off.
-- `tier` (`"fast"`): GPT only. `fast` is "Fast" in the settings window and `default` is "Normal". The only difference is whether requests ask for the fast mode.
+- `tier` (`"fast"`): GPT only. `fast` is "Fast" in the settings window and `default` is "Normal". The only difference is whether requests ask for the fast mode. If OpenAI refuses it for this account or project, the work goes on without it.
 - `small_height` (600, 0 for DeepSeek and your own API): size of the screenshots, as the height of a 16:9 picture. 0: the largest size the model takes.
 - `keep_tokens` (32000, 48000): drop old screenshots when the conversation gets longer than this. DeepSeek is sent the whole conversation every time, so more makes every step slower, and less makes it forget what it has read.
 - `url`, `key_env`: the address of the service, and the name of the key. `key_env` is a name, not the key itself.

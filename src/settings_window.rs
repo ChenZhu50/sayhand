@@ -55,6 +55,8 @@ const AGAIN_MS: u32 = 4000;
 const LOADS: u32 = 3;
 /// What drew the page has ended.
 const LOST: u32 = WM_APP + 4;
+/// Something the page shows has turned out differently while it is open.
+const ANEW: u32 = WM_APP + 5;
 
 const HTML: &str = include_str!("../assets/settings.html");
 
@@ -71,6 +73,7 @@ static WANTED: Mutex<&str> = Mutex::new("");
 /// Show it, or bring it to the front.
 pub fn open(app: Arc<App>, page: &'static str) {
     *WANTED.lock().unwrap() = page;
+    crate::fast::settings_opened();
     match OPEN.compare_exchange(0, -1, Ordering::SeqCst, Ordering::SeqCst) {
         Ok(_) => drop(std::thread::spawn(move || {
             let end = serve(app.clone());
@@ -116,6 +119,14 @@ pub fn show(what: &str) {
         _ => return,
     };
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+}
+
+/// What the page shows is not true any more, if it is open.
+pub fn refresh() {
+    let h = OPEN.load(Ordering::SeqCst);
+    if h > 0 {
+        let _ = unsafe { PostMessageW(Some(HWND(h as *mut _)), ANEW, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// The text on the clipboard, as far as it can be a key.
@@ -837,6 +848,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             });
         }
         LOST => with(&mut |x| x.load_again()),
+        ANEW => with(&mut |x| x.state()),
         WM_SIZE => with(&mut |x| x.fill()),
         WM_SETFOCUS => with(&mut |x| x.focus()),
         WM_MOVE => with(&mut |x| drop(unsafe { x.controller.NotifyParentWindowPositionChanged() })),

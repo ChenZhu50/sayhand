@@ -1,6 +1,7 @@
 //! What the settings window shows and changes: whose hand works and whose ear listens, the accounts behind them, and how the user is heard.
 //! Everything else is in the settings file. Keys are kept apart from it, see `key::Safe`, and so is what is known about the user, see `memory`.
-use crate::config::{Api, AuthMode, CUSTOM, CUSTOM_EAR, Config, DEEPSEEK, Ear, FAST, Lang, OPENAI, Provider, STANDARD, Speed, with_line, without};
+use crate::config::{Api, AuthMode, CUSTOM, CUSTOM_EAR, Config, DEEPSEEK, Ear, FAST, Lang, OPENAI, Pace, Provider, STANDARD, Speed, with_line, without};
+use crate::fast::{self, Why, is_fast};
 use crate::key::{Key, Safe};
 use crate::memory::{self, Memory};
 use crate::prompts::{Home, read_text, write_text};
@@ -283,8 +284,10 @@ fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
     Some(match (id, value) {
         ("work", _) => use_it(Who::named(value)?),
         ("hear", _) => hear_with(Some(Who::named(value).filter(|w| w.ear().is_some())?)),
-        // only OpenAI has two speeds
         ("speed", "fast" | "normal") => line(&format!("provider.{}", gpt(cfg)), "tier", if value == "fast" { FAST } else { STANDARD }),
+        // the others are asked in another way
+        (SPEED_DEEPSEEK, "fast" | "normal") => line(&format!("provider.{}", used_as(cfg, Api::DeepSeek)), "speed", value),
+        (SPEED_CUSTOM, "fast" | "normal") => line(&format!("provider.{}", used_as(cfg, Api::Custom)), "speed", value),
         ("pointer", "fast" | "slow") => line("mouse", "speed", value),
         ("lang", "zh" | "en") => line("app", "language", value),
         ("mic", _) => line("audio", "microphone", value),
@@ -294,9 +297,37 @@ fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
     })
 }
 
-/// The provider that is meant by "GPT": one the user has named counts while it is in use.
+/// Why there is no fast tier for the GPT that is used now, as far as anybody knows. "account": the plan has none; "project": it is not allowed
+/// where the key comes from; "now": OpenAI is just not giving it.
+fn without_fast(cfg: &Config) -> Option<&'static str> {
+    let p = cfg.named(gpt(cfg)).ok()?;
+    let plan = p.auth == AuthMode::Chatgpt;
+    Some(match fast::kept(plan, &p.url, &p.model)? {
+        Why::Slower => "now",
+        Why::Refused | Why::Missing if plan => "account",
+        Why::Refused | Why::Missing => "project",
+    })
+}
+
+/// Whatever was found out about the fast tier is not certain any more: it is another account, or the user wants it tried again.
+fn try_fast_again(cfg: &Config) {
+    if let Ok(p) = cfg.named(gpt(cfg)) {
+        fast::forget_kept(&p.url, &p.model);
+    }
+}
+
+/// Their switches for the speed; the one of GPT is only called "speed".
+const SPEED_DEEPSEEK: &str = "speed-deepseek";
+const SPEED_CUSTOM: &str = "speed-custom";
+
+/// The provider that is meant by "GPT", "DeepSeek" or the user's own services: one the user has named counts while it is in use.
+fn used_as(cfg: &Config, api: Api) -> &str {
+    let p = &cfg.provider;
+    if p.api == api && (api == Api::Custom || p.name != CUSTOM) { &p.name } else { api.name() }
+}
+
 fn gpt(cfg: &Config) -> &str {
-    if cfg.provider.api == Api::OpenAi && cfg.provider.name != CUSTOM { &cfg.provider.name } else { OPENAI }
+    used_as(cfg, Api::OpenAi)
 }
 
 pub struct Accounts(pub Home);
@@ -355,9 +386,16 @@ impl Accounts {
         // the settings may name only a part of it
         let mic = mics.iter().find(|m| !mic.is_empty() && m.to_lowercase().contains(&mic.to_lowercase())).unwrap_or(mic);
         let tier = cfg.named(gpt(&cfg)).map(|p| p.tier).unwrap_or_default();
+        // what was chosen stays in the settings; shown is the speed there really is, and why it is another one
+        let why = without_fast(&cfg).filter(|_| is_fast(&tier));
+        let mut speed = gives("speed", "speed", if is_fast(&tier) && why.is_none() { "fast" } else { "normal" }, [["normal", "normal"], ["fast", "quick"]]);
+        speed["why"] = why.unwrap_or("").into();
+        let other = |id: &str, api: Api| gives(id, "speed", if cfg.pace_of(used_as(&cfg, api), api) == Pace::Fast { "fast" } else { "normal" }, [["normal", "normal"], ["fast", "quick"]]);
         let rows = [
-            gives("speed", "speed", if [FAST, "priority"].contains(&tier.as_str()) { "fast" } else { "normal" }, [["normal", "normal"], ["fast", "quick"]]),
+            speed,
             gives("pointer", "pointer", if cfg.mouse.speed == Speed::Slow { "slow" } else { "fast" }, [["slow", "slow"], ["fast", "fast"]]),
+            other(SPEED_DEEPSEEK, Api::DeepSeek),
+            other(SPEED_CUSTOM, Api::Custom),
         ];
         let key = |name: &str| cfg.named(name).ok().and_then(|p| cfg.key(&p.key_env).ok()).map(|k| json!({"tail": k.tail()}));
         let service = |s: &Service| {
@@ -420,6 +458,9 @@ impl Accounts {
     pub fn set(&self, id: &str, value: &str) -> Result<()> {
         let cfg = self.config();
         let mut l = chosen(id, value, &cfg).with_context(|| format!("{id} = {value}"))?;
+        if id == "speed" {
+            try_fast_again(&cfg);
+        }
         if id == Side::Work.name() {
             l.extend(stays(&cfg, Has::of(&cfg)));
         }
@@ -446,6 +487,7 @@ impl Accounts {
         let keep = || -> Result<()> {
             let before = Has::of(&self.config());
             Safe::usual().context(NO_HOME)?.put(&p.key_env, key)?;
+            try_fast_again(&self.config());
             self.write(begun(&self.config(), side, who, "", before))
         };
         keep().map_err(|e| format!("{e:#}"))
@@ -454,6 +496,7 @@ impl Accounts {
     /// The user has signed in with ChatGPT.
     pub fn signed_in(&self) -> Result<()> {
         let cfg = self.config();
+        try_fast_again(&cfg);
         self.write(begun(&cfg, Side::Work, Who::Plan, "", Has::of(&cfg)))
     }
 
@@ -633,6 +676,38 @@ mod tests {
         let s = a.state(&mics);
         assert_eq!((&s["rows"][0]["id"], &s["rows"][1]["id"], &s["talk"]["mode"], &s["talk"]["name"]), (&json!("speed"), &json!("pointer"), &json!("key"), &json!("F8")));
         assert_eq!((&s["services"], &s["service"]), (&json!([]), &json!({"work": "", "hear": ""})));
+        assert_eq!((&s["rows"][0]["value"], &s["rows"][0]["why"]), (&json!("fast"), &json!("")));
+        // what was found out in a run is shown, and what was chosen stays; a model of its own, because all the tests share one user folder
+        a.write(vec![("provider.openai".into(), "model", text("gpt-of-this-test"))]).unwrap();
+        let gpt = a.config().named(OPENAI).unwrap();
+        let speed = |a: &Accounts| { let s = &a.state(&[])["rows"][0]; (s["value"].as_str().unwrap().to_string(), s["why"].as_str().unwrap().to_string()) };
+        for (why, shown) in [(Why::Refused, "project"), (Why::Slower, "now")] {
+            fast::keep(true, &gpt.url, &gpt.model, None).unwrap();
+            fast::keep(false, &gpt.url, &gpt.model, Some(why)).unwrap();
+            assert_eq!(speed(&a), ("normal".into(), shown.into()));
+            assert!(a.config().named(OPENAI).unwrap().tier == FAST);
+        }
+        a.set("speed", "fast").unwrap();
+        assert_eq!(speed(&a), ("fast".into(), String::new()), "it is tried again");
+        a.write(vec![("provider.openai".into(), "auth", text("chatgpt"))]).unwrap();
+        for why in [Why::Refused, Why::Missing] {
+            fast::keep(true, &gpt.url, &gpt.model, Some(why)).unwrap();
+            assert_eq!(speed(&a), ("normal".into(), "account".into()));
+        }
+        a.set("speed", "normal").unwrap();
+        assert_eq!(speed(&a), ("normal".into(), String::new()), "nobody asks for it");
+        a.write(vec![("provider.openai".into(), "auth", text("api_key")), ("provider.openai".into(), "tier", text(FAST)), ("provider.openai".into(), "model", text("gpt-6.1-terra"))]).unwrap();
+        // the others have their own, also while nobody uses them
+        let speeds = |a: &Accounts| {
+            let s = a.state(&[]);
+            [2, 3].map(|i| format!("{} {} {}", s["rows"][i]["id"].as_str().unwrap(), s["rows"][i]["name"].as_str().unwrap(), s["rows"][i]["value"].as_str().unwrap()))
+        };
+        assert_eq!(speeds(&a), ["speed-deepseek speed fast", "speed-custom speed normal"]);
+        a.set("speed-deepseek", "normal").unwrap();
+        a.set("speed-custom", "fast").unwrap();
+        assert_eq!(speeds(&a), ["speed-deepseek speed normal", "speed-custom speed fast"]);
+        assert_eq!((a.config().named(DEEPSEEK).unwrap().pace, speed(&a).0.as_str()), (Pace::Normal, "fast"), "and that of GPT stays");
+        assert!(a.set("speed-custom", "slow").is_err());
         a.set("mic", "realtek").unwrap();
         a.set("mode", "open").unwrap();
         // a service of one's own shows where it is, and whether there is a key for it, but not the key
@@ -640,6 +715,7 @@ mod tests {
         a.write([listed(&own), put_on(Side::Work, Some(Who::Custom), "mine")].concat()).unwrap();
         let s = a.state(&mics);
         assert_eq!((&s["work"], &s["talk"]["mode"], &s["talk"]["mic"]), (&json!("custom"), &json!("open"), &json!(mics[0])));
+        assert!(a.config().provider.pace == Pace::Fast && speeds(&a)[1] == "speed-custom speed fast", "chosen before there was one");
         let shown = json!([{"id": "mine", "name": own.name, "url": own.url, "host": "api.example.com:8443", "key": false, "tail": "", "work": "m", "hear": ""}]);
         assert_eq!((&s["services"], &s["service"]), (&shown, &json!({"work": "mine", "hear": ""})));
         assert!(a.ready(), "whether it wants a key is its own business");

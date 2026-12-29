@@ -13,7 +13,7 @@ use crate::annotate::{self, Cmd, Effect, How, Ink, Look, P, Place, Seen, Shape, 
 use crate::ledger::{Hold, Ledger};
 use crate::level_meter::{Hint, Monitor, db};
 use crate::overlay::{Bar, Press, Tip};
-use crate::{keys, say, ui};
+use crate::{fast, keys, say, settings_window, ui};
 use crate::log::Log;
 use crate::laps::Laps;
 use crate::snaps::Snaps;
@@ -3955,7 +3955,7 @@ impl Agent {
             let what = if did.is_some() { "the user took over mouse and keyboard" } else { "the user opened the box to write to you" };
             self.task.steps.push(Step { theirs: Some(vec![]), ..Step::plain(id, what, "", "the screen may be different now") });
             self.log.ev("takeover", json!({"what": format!("{touch:?}"), "at": did.and_then(|d| d.1)}));
-            let how = if self.whole() { format!("{}继续", self.how_to_talk()) } else { "说话继续".into() };
+            let how = if matches!(self.hearing, Hearing::Held(_)) { format!("{}继续", self.how_to_talk()) } else { "说话继续".into() };
             let alone = self.pause().map_or(String::new(), |p| format!("停手 {} 秒后接着做，或", p.as_secs_f64()));
             say!("‖ 已暂停（{touch}），{alone}{how}");
         }
@@ -4066,12 +4066,28 @@ impl Agent {
         }
     }
 
+    /// It has turned out whether the fast tier can be had. The settings show it.
+    fn on_fast(&mut self, why: Option<fast::Why>, said: &str) {
+        let (plan, p, said) = (self.vision.auth.plan().is_some(), &self.cfg.provider, self.vision.auth.redact(said));
+        self.log.ev("fast", json!({"off": why, "said": said}));
+        match why {
+            Some(fast::Why::Refused) => say!("{}拒绝了“快速”，改用普通速度：{said}", if plan { " ChatGPT 订阅" } else { " OpenAI " }),
+            Some(fast::Why::Slower) => say!("要的是“快速”，OpenAI 现在给的是普通速度"),
+            Some(fast::Why::Missing) | None => {}
+        }
+        let before = fast::kept(plan, &p.url, &p.model);
+        match fast::keep(plan, &p.url, &p.model, why) {
+            Ok(()) if before != why => settings_window::refresh(),
+            Ok(()) => {}
+            Err(e) => say!("{e:#}"),
+        }
+    }
+
     fn on_tick(&mut self) {
         let now = Instant::now();
         self.show(now);
-        if let Some(why) = self.vision.auth.plan().and_then(|p| p.slowed()) {
-            self.log.ev("fast_refused", json!({"why": why}));
-            say!("ChatGPT 订阅拒绝了“快速”，这次运行改用普通速度：{why}");
+        if let Some((why, said)) = self.vision.fast().news() {
+            self.on_fast(why, &said);
         }
         for n in self.session.as_ref().and_then(|s| s._screen.as_ref()).map(|c| c.news()).unwrap_or_default() {
             self.on_capture(n);
@@ -4182,6 +4198,15 @@ impl Agent {
         let long = (self.cfg.provider.keep_tokens as f64 * REST_SHARE) as u64;
         if free && quiet > REST_FOR && self.task.touched.elapsed() > REST_FOR && self.head.as_ref().is_some_and(|h| h.tokens > long) {
             self.begin_anew("at rest");
+        }
+        // the account may have got the fast tier meanwhile. The next question finds that out; it goes on from nothing, so that a refusal costs nothing
+        if free && (self.task.begun.is_none() || self.task.finished.is_some()) {
+            if self.vision.fast().due() {
+                self.begin_anew("fast is tried again");
+                self.vision.try_fast_again();
+            } else if self.vision.fast().list_due() {
+                self.vision.list_again();
+            }
         }
         if self.confirm.is_some() {
             // the question stays until it is answered; only talk that has nothing to do with it goes

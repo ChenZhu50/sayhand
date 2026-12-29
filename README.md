@@ -30,7 +30,7 @@
 
 | 连接账号 | 填 API key | 选说话方式 | 完成 |
 |:---:|:---:|:---:|:---:|
-| <img src="docs/images/account-zh.png" width="200" alt="连接账号：DeepSeek、ChatGPT 订阅、OpenAI API"> | <img src="docs/images/key-zh.png" width="200" alt="API Key 输入框，旁边是粘贴，下面是获取 API Key 和连接"> | <img src="docs/images/talk-zh.png" width="200" alt="说话方式：按住说话或直接说话，快捷键 F8"> | <img src="docs/images/ready-zh.png" width="200" alt="按住 F8 说话"> |
+| <img src="docs/images/account-zh.png" width="200" alt="连接账号：DeepSeek、ChatGPT 订阅、OpenAI API"> | <img src="docs/images/key-zh.png" width="200" alt="API Key 输入框，旁边是粘贴，下面是获取 API Key 和连接"> | <img src="docs/images/talk-zh.png" width="200" alt="说话方式：按住说话或持续聆听，快捷键 F8"> | <img src="docs/images/ready-zh.png" width="200" alt="按住 F8 说话"> |
 
 账号任选一种：
 
@@ -57,7 +57,7 @@ API key 按用量收费，和 ChatGPT 订阅分开计算，账户里要有余额
 
 | 想做什么 | 怎么做 |
 |---|---|
-| 说话 | 按住 `F8`。可以换成右 `Ctrl`、鼠标侧键、`Ctrl+Alt` 等，也可以改为一直开着麦克风直接说 |
+| 说话 | 按住 `F8`。可以换成右 `Ctrl`、鼠标侧键、`Ctrl+Alt` 等，也可以改成“持续聆听”，不用按键 |
 | 打字 | 点屏幕顶部的小球 |
 | 停下 | 连按两次 `Esc`，点停止按钮，或说“停”（按键说话时要按着键说） |
 | 暂停、继续 | `Ctrl+Alt+Shift+F9` |
@@ -67,7 +67,7 @@ API key 按用量收费，和 ChatGPT 订阅分开计算，账户里要有余额
 | 打开设置 | 在小球或任务栏图标上点右键 |
 
 <p align="center">
-  <img src="docs/images/settings-zh.png" width="300" alt="设置窗口：模型、速度、说话方式、快捷键、麦克风、鼠标速度、偏好、账号、语言">
+  <img src="docs/images/settings-zh.png" width="300" alt="设置窗口：模型、说话方式、快捷键、麦克风、鼠标移动速度、偏好、账号、语言">
 </p>
 
 设置窗口只有常用的几项。其余的在 `settings.toml` 里，[设置说明](defaults/设置说明.md)逐项解释。不想自己改，就在设置窗口点“让 AI 帮你改”，把复制的内容发给能读写本机文件的 AI，再说你想要的效果。
@@ -117,8 +117,8 @@ API key 按用量收费，和 ChatGPT 订阅分开计算，账户里要有余额
 
 - **每一步：** 一块显示器的截图、对话文字，以及你的偏好。发给 OpenAI 的请求带 `store: false`，服务商自己的数据保留规则仍然适用。
 - **按住按键说话：** 只发送按住期间的声音。
-- **直接说话，GPT：** 会话期间持续发送麦克风的声音；设置 `watch = true` 时还有屏幕画面。
-- **直接说话，DeepSeek：** 本机认为是人声的声音，不论谁说的，都会发去转写；最近七句的文字用来判断是不是对助手说的。安静一分钟后的第一句话会连同一张截图发出，那时还不知道是不是对助手说的；设置 `ahead = false` 可以避免。
+- **持续聆听，GPT：** 会话期间持续发送麦克风的声音；设置 `watch = true` 时还有屏幕画面。
+- **持续聆听，DeepSeek：** 本机认为是人声的声音，不论谁说的，都会发去转写；最近七句的文字用来判断是不是对助手说的。安静一分钟后的第一句话会连同一张截图发出，那时还不知道是不是对助手说的；设置 `ahead = false` 可以避免。
 
 留在本机的：
 
@@ -131,7 +131,7 @@ API key 按用量收费，和 ChatGPT 订阅分开计算，账户里要有余额
 - 听不到电脑里播放的声音，只接收麦克风。
 - DeepSeek 点小目标时仍会点到旁边，长任务明显不如 GPT。
 - 点击前的核对只看目标附近，不能保证不误点。
-- 不按键直接说话时，旁人的话偶尔会被当成命令。
+- 用“持续聆听”时，旁人的话偶尔会被当成命令。
 - 查看刚才的内容适合静止画面上的小提示。背景一直在动时（例如动态壁纸），刚关掉的窗口可能只找回一部分或找不到，还可能误报没有东西出现过；窗口很大时，小字可能看不清。
 - 同一时间只看一块显示器，可以切换。
 - 4K 显示器使用 100% 缩放时，GPT 较难看清小字。

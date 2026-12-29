@@ -4,6 +4,7 @@ use crate::afterwards::{Over, note, writer};
 use crate::action::{ACT, Action, Fields, WATCH, aside, draws, ends_the_answer, fields, how_to_write, is_step, quick_tools, second_look_tools, steps, tools, wish_tools};
 use crate::auth::Auth;
 use crate::config::{Api, Provider};
+use crate::fast::{Fast, is_fast};
 use crate::frame::{FULL, Frame};
 use crate::ledger::{Hold, token_cost};
 use crate::memory::{self, Change};
@@ -16,6 +17,7 @@ use base64::Engine;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesOrdered, FuturesUnordered};
+use reqwest::StatusCode;
 use reqwest::header::AUTHORIZATION;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -485,8 +487,14 @@ impl Vision {
         Ok(self.send(body).await?.json().await?)
     }
 
+    /// What is known about the fast tier: of the plan, or of the key.
+    pub fn fast(&self) -> &Fast {
+        self.auth.plan().map_or(&*self.provider.fast, |p| &p.fast)
+    }
+
     async fn send_by(&self, to: &Provider, mut body: Value) -> Result<reqwest::Response> {
         let mut renewed = false;
+        self.fast().leave_out(&mut body);
         for _ in 0..3 {
             let auth = self.auth.header().await?;
             let resp = post(&self.http, to, &auth, body.to_string().into()).await?;
@@ -495,9 +503,11 @@ impl Vision {
                 return Ok(resp);
             }
             let t = resp.text().await.unwrap_or_default();
-            if let Some(p) = self.auth.plan()
-                && p.refused(st, &t, &mut body, &auth, &mut renewed).await?
-            {
+            let again = match self.auth.plan() {
+                Some(p) => p.refused(st, &t, &mut body, &auth, &mut renewed).await?,
+                None => st == StatusCode::BAD_REQUEST && self.fast().refused(&serde_json::from_str(&t).unwrap_or(Value::Null)) && self.fast().leave_out(&mut body),
+            };
+            if again {
                 continue;
             }
             bail!("HTTP {st}: {}", t.chars().take(300).collect::<String>());
@@ -564,9 +574,41 @@ impl Vision {
         b
     }
 
+    /// Ask for the fast tier again after it was refused. The sign-in and the connection from before may not know what the account has now, so
+    /// there are new ones, in the background.
+    pub fn try_fast_again(&self) {
+        self.fast().try_again();
+        let (plan, line) = (self.auth.plan().cloned(), self.line.clone());
+        tokio::spawn(async move {
+            if let Some(p) = plan {
+                // without a new one it goes on with the old one, which is renewed within the hour in any case
+                let _ = p.renew_early().await;
+            }
+            if let Some(l) = line {
+                l.replace();
+            }
+        });
+    }
+
+    /// The list of models was without the fast tier. See whether the plan has it by now; that costs nothing.
+    pub fn list_again(&self) {
+        let (Some(p), line, model) = (self.auth.plan().cloned(), self.line.clone(), self.provider.model.clone()) else { return };
+        tokio::spawn(async move {
+            let _ = p.renew_early().await;
+            let there = p.models().await.ok().and_then(|_| p.lists_fast(&model));
+            p.fast.listed(there);
+            if let Some(l) = line.filter(|_| there == Some(true)) {
+                l.replace();
+            }
+        });
+    }
+
     /// An error inside of an answer. Err: nothing more is to be sent on the plan.
     fn told(&self, error: &Value) -> Result<()> {
-        let Some(p) = self.auth.plan() else { return Ok(()) };
+        let Some(p) = self.auth.plan() else {
+            self.fast().refused(error);
+            return Ok(());
+        };
         if let Some(l) = self.line.as_ref().filter(|_| error["status"] == 401) {
             // the token of this connection has ended; the next one gets a new token
             l.cut();
@@ -813,6 +855,10 @@ impl Vision {
         if let Some(p) = self.auth.plan() {
             p.fit(&mut body)?;
         }
+        self.fast().leave_out(&mut body);
+        let mut hurried = body["service_tier"].as_str().is_some_and(is_fast);
+        // if the tier is refused, the same goes out again at once without it. Not if it goes on from an answer: with an error that is forgotten
+        let mut spare = a.link.as_ref().filter(|l| hurried && l.from.is_none() && self.fast().unsure()).map(|l| (l.conn, body.clone()));
         let (mut server, mut headers) = (None, None);
         let mut pieces = match &a.link {
             Some(l) => Pieces::Line(self.line.as_ref().context("长连接不可用")?.ask(l.conn, body, l.from.as_ref().map(|p| p.lane.as_str()))?),
@@ -870,6 +916,9 @@ impl Vision {
                         self.told(&r["error"])?;
                         bail!("{ty}: {}", r["error"]);
                     }
+                    if hurried {
+                        self.fast().answered(r["service_tier"].as_str().filter(|_| self.auth.plan().is_none()));
+                    }
                     if reader.useless() {
                         bail!("标注无法绘制");
                     }
@@ -889,6 +938,12 @@ impl Vision {
                 }
                 "error" => {
                     self.told(&e)?;
+                    if let Some((conn, mut body)) = spare.take().filter(|_| self.fast().off()) {
+                        self.fast().leave_out(&mut body);
+                        hurried = false;
+                        pieces = Pieces::Line(self.line.as_ref().context("长连接不可用")?.ask(conn, body, None)?);
+                        continue;
+                    }
                     bail!("{}", e.to_string().chars().take(300).collect::<String>())
                 }
                 _ => {
@@ -1212,6 +1267,7 @@ mod tests {
 
     use crate::chatgpt::tests::{server, signed_in};
     use crate::config::Budget;
+    use crate::fast::Why;
     use crate::ledger::Ledger;
     use std::sync::Mutex;
 
@@ -1228,6 +1284,15 @@ mod tests {
 
     /// Ask on the plan. `f` plays the server; returns what came out, what was sent, and what it was worth.
     async fn on_plan(name: &str, times: usize, f: impl Fn(usize) -> (u16, String) + Send + Sync + 'static) -> (Vec<String>, Vec<(String, Value)>, f64) {
+        let renew = server(|_| (200, json!({"access_token": "new", "refresh_token": "r2", "token_type": "Bearer", "expires_in": 3600}).to_string())).await;
+        let (plan, dir) = signed_in(name, 3600, &renew);
+        let (out, sent, worth, _) = asked(Auth::Plan(plan), &dir, times, f).await;
+        std::fs::remove_dir_all(dir).unwrap();
+        (out, sent, worth)
+    }
+
+    /// The same whoever pays. Also returns what is known about the fast tier in the end.
+    async fn asked(auth: Auth, dir: &std::path::Path, times: usize, f: impl Fn(usize) -> (u16, String) + Send + Sync + 'static) -> (Vec<String>, Vec<(String, Value)>, f64, Option<Option<Why>>) {
         let sent = Arc::new(Mutex::new(vec![]));
         let s = sent.clone();
         let url = server(move |r| {
@@ -1238,11 +1303,9 @@ mod tests {
             f(all.len())
         })
         .await;
-        let renew = server(|_| (200, json!({"access_token": "new", "refresh_token": "r2", "token_type": "Bearer", "expires_in": 3600}).to_string())).await;
-        let (plan, dir) = signed_in(name, 3600, &renew);
         let provider = Provider { url, ..Provider::default() };
-        let ledger = Ledger::open(&dir.join("costs.jsonl"), Budget::default(), provider.price.clone()).unwrap().on_plan(true);
-        let vision = Vision { http: client().unwrap(), auth: Auth::Plan(plan), provider, quality: 85, prompts: Arc::default(), case: Case::default(), line: None };
+        let ledger = Ledger::open(&dir.join("costs.jsonl"), Budget::default(), provider.price.clone()).unwrap().on_plan(auth.plan().is_some());
+        let vision = Vision { http: client().unwrap(), auth, provider, quality: 85, prompts: Arc::default(), case: Case::default(), line: None };
         let mut out = vec![];
         for _ in 0..times {
             let ask = Ask { frame: Some(Arc::new(crate::frame::tests::flat(64, 36, 9))), size: (64, 36), ..Ask::quick("点一下".into(), (false, false)) };
@@ -1256,9 +1319,8 @@ mod tests {
                 })
                 .await;
         }
-        std::fs::remove_dir_all(dir).unwrap();
         let sent = std::mem::take(&mut *sent.lock().unwrap());
-        (out, sent, ledger.worth())
+        (out, sent, ledger.worth(), vision.fast().news().map(|n| n.0))
     }
 
     #[tokio::test]
@@ -1334,6 +1396,61 @@ mod tests {
         assert_eq!(out, ["click(10, 20)", "end 0", "click(10, 20)", "end 0"]);
         let seen: Vec<_> = sent.iter().map(|(a, b)| (a.as_str(), b.get("service_tier").is_some())).collect();
         assert_eq!(seen, [("Bearer old", true), ("Bearer old", false), ("Bearer new", false), ("Bearer new", false)], "and it is remembered");
+    }
+
+    /// What OpenAI answers if the fast tier is not allowed for the project the key belongs to, from its page on error codes.
+    fn not_allowed() -> Value {
+        json!({"error": {"message": "Invalid `service_tier` argument: The requested service tier is not allowed for this project.", "type": "invalid_request_error", "param": "service_tier", "code": null}})
+    }
+
+    #[tokio::test]
+    async fn with_a_key_the_work_goes_on_without_a_tier_that_is_not_allowed() {
+        let dir = std::env::temp_dir().join(format!("sayhand-key-tier-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = || Auth::Key(crate::key::Key::fake("test"));
+        let answer = |tier: &str| (200, a_click().1.replace("\"service_tier\":\"default\"", &format!("\"service_tier\":\"{tier}\"")));
+        let (out, sent, _, fast) = asked(key(), &dir, 2, move |n| if n == 1 { (400, not_allowed().to_string()) } else { answer("default") }).await;
+        assert!(out.len() == 4 && out[0] == "click(10, 20)" && out[2] == "click(10, 20)", "{out:?}");
+        assert_eq!(sent.iter().map(|s| s.1.get("service_tier").and_then(Value::as_str)).collect::<Vec<_>>(), [Some("fast"), None, None], "and it is remembered");
+        assert_eq!(fast, Some(Some(Why::Refused)));
+        // where it is allowed nothing changes
+        let (_, sent, _, fast) = asked(key(), &dir, 2, move |_| answer("fast")).await;
+        assert!(sent.len() == 2 && sent.iter().all(|s| s.1["service_tier"] == "fast") && fast == Some(None));
+        // and what is refused for another reason is not tried without it
+        let (out, sent, _, fast) = asked(key(), &dir, 1, |_| (400, json!({"error": {"param": "model", "message": "no such model"}}).to_string())).await;
+        assert!(sent.len() == 1 && out[0].contains("no such model") && fast.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn on_the_open_connection_a_tier_that_is_not_allowed_is_asked_for_once() {
+        for plan in [false, true] {
+            let (url, mut got) = crate::conversation::tests::stand_in(|r| {
+                let no = json!({"type": "error", "status": 400, "error": not_allowed()["error"]});
+                let yes = json!({"type": "response.completed", "response": {"id": "r1", "service_tier": "default", "usage": {"input_tokens": 10, "output_tokens": 1}}});
+                Some(vec![(0, if r.get("service_tier").is_some() { no } else { yes })])
+            })
+            .await;
+            let (signed, dir) = signed_in(&format!("line-tier-{plan}"), 3600, "");
+            let auth = if plan { Auth::Plan(signed) } else { Auth::Key(crate::key::Key::fake("test")) };
+            let line = Line::new(&url, auth.clone(), crate::log::Log::open(&dir, true).unwrap());
+            let conn = crate::conversation::tests::connected(&line).await;
+            let ledger = Ledger::open(&dir.join("costs.jsonl"), Budget::default(), Default::default()).unwrap();
+            let vision = Vision { http: client().unwrap(), auth, provider: Provider::default(), quality: 85, prompts: Arc::default(), case: Case::default(), line: Some(line.clone()) };
+            let mut ends = vec![];
+            for _ in 0..2 {
+                let link = Link { conn, from: None, results: vec![], thinking: false };
+                let ask = Ask { frame: Some(Arc::new(crate::frame::tests::flat(64, 36, 9))), size: (64, 36), link: Some(link), ..Ask::quick("点一下".into(), (false, false)) };
+                vision.ask(ask, ledger.hold("gpt-6.1-terra", "fast", 1).unwrap(), |_, e| if let ModelEv::End { .. } | ModelEv::Failed(_) = e { ends.push(matches!(e, ModelEv::End { .. })) }).await;
+            }
+            assert_eq!(ends, [true, true], "nobody notices");
+            let (a, b, c) = (got.recv().await.unwrap(), got.recv().await.unwrap(), got.recv().await.unwrap());
+            assert!(a["service_tier"] == if plan { "priority" } else { "fast" } && b.get("service_tier").is_none() && c.get("service_tier").is_none());
+            assert!(b["input"] == a["input"] && b["stream_id"] != Value::Null, "the same question");
+            assert_eq!(vision.fast().news().map(|n| n.0), Some(Some(Why::Refused)));
+            drop((vision, line));
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[tokio::test]
