@@ -312,6 +312,7 @@ impl Accounts {
         match x {
             // it is not a key that does the work, or not this one
             Trouble::Key(a) | Trouble::Region(a) if needs(&p) == Who::Plan || p.api != a => Side::Hear.name(),
+            Trouble::Unfit if p.api != Api::Custom => Side::Hear.name(),
             Trouble::Silent | Trouble::NoMic => "speak",
             _ => Side::Work.name(),
         }
@@ -617,6 +618,38 @@ mod tests {
         assert_eq!(now(&own, &|c| ended(c, Side::Work, Who::Custom, all, keys(true, [false, false, true], false))), (Who::Plan, Some(Ear::Custom)));
         assert_eq!(now(&own, &|c| ended(c, Side::Work, Who::Custom, all, keys(false, [false, false, true], false))).0, Who::Api, "nobody is left: where one begins");
         assert_eq!(keys(false, [false, true, false], false).instead(Side::Work, Who::Api), Some(Who::DeepSeek));
+    }
+
+    /// Everybody who updates comes from a file like this one, in which every provider had an ear of its own.
+    #[test]
+    fn after_the_update_from_0_2_0_everybody_talks_as_before() {
+        let old = include_str!("../testdata/settings-v0.2.0.toml").replace("\r\n", "\n");
+        let folder = std::env::temp_dir().join(format!("sayhand-from-0.2.0-{}", std::process::id()));
+        let after = |changed: &[(&str, &str, &str)], has: Has| {
+            let _ = std::fs::remove_dir_all(&folder);
+            let own = changed.iter().fold(old.clone(), |t, (section, key, value)| with_line(&t, section, key, &text(value)).unwrap());
+            let a = Accounts(Home(folder.clone()));
+            write_text(&folder.join("defaults/settings.toml"), &old).unwrap();
+            write_text(&a.0.settings(), &own).unwrap();
+            a.0.prepare().unwrap();
+            let mut c = Config::load(&a.0.settings(), None, None).unwrap();
+            fit_to(&mut c, has);
+            (needs(&c.provider), c.ear, c.provider.live, c.audio.microphone)
+        };
+        let (gpt, open) = (("provider.openai", "live", "gpt-live-1.2"), ("provider.deepseek", "live", "deepseek"));
+        let (plan, deepseek) = (("provider.openai", "auth", "chatgpt"), ("model", "provider", "deepseek"));
+        let s = |x: &str| x.to_string();
+        let (api, both, only) = (keys(false, [true, false, false], false), keys(true, [true, true, false], false), keys(true, [false, true, false], false));
+        assert_eq!(after(&[], api), (Who::Api, Some(Ear::OpenAi), s(""), s("")));
+        assert_eq!(after(&[gpt, ("audio", "microphone", "USB")], api), (Who::Api, Some(Ear::OpenAi), s("gpt-live-1.2"), s("USB")), "and the rest stays");
+        assert_eq!(after(&[deepseek, open], only), (Who::DeepSeek, Some(Ear::DeepSeek), s("deepseek"), s("")));
+        assert_eq!(after(&[deepseek, gpt], only), (Who::DeepSeek, Some(Ear::DeepSeek), s(""), s("")), "what GPT is set to does not matter then");
+        // with a plan somebody else hears: whoever there was a key for
+        assert_eq!(after(&[plan, gpt], both), (Who::Plan, Some(Ear::OpenAi), s("gpt-live-1.2"), s("")));
+        assert_eq!(after(&[plan, ("provider.openai", "transcribe", "deepseek")], both), (Who::Plan, Some(Ear::DeepSeek), s(""), s("")));
+        assert_eq!(after(&[plan], only), (Who::Plan, Some(Ear::DeepSeek), s(""), s("")));
+        assert_eq!(after(&[plan], keys(true, [false; 3], false)), (Who::Plan, None, s(""), s("")));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

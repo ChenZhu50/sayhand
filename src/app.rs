@@ -362,7 +362,8 @@ async fn engine(app: Arc<App>, mut orders: UnboundedReceiver<Order>) {
                     trouble = Some(known.and_then(Trouble::cure).unwrap_or(Cure::Again));
                     page = known.map_or("", |k| app.accounts().page_about(k));
                     app.ball.engine(match known {
-                        Some(k) => Engine::Trouble { text: k.text(), button: k.button().into(), why: String::new() },
+                        // what is wrong with it the user cannot know otherwise
+                        Some(k) => Engine::Trouble { text: k.text(), button: k.button().into(), why: if k == Trouble::Unfit { why.replace(crate::trouble::OWN, "") } else { String::new() } },
                         None => Engine::Trouble { text: t("未能启动", "Couldn’t start").into(), button: t("重试", "Try again").into(), why },
                     });
                 }

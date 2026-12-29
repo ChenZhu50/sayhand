@@ -79,11 +79,12 @@ async fn the_language_is_found() {
     let w = tried("", only_chat(move |_| chat(&a, 0))).await;
     let f = w.found.unwrap();
     assert!(f.address.ends_with("/v1/chat/completions") && f.aims && !f.thinks && !f.line, "{f:?}");
-    assert_eq!((&f.manner, f.places), (&Manner::new(Format::Chat), Places::Pixels));
+    assert_eq!((&f.manner, f.places), (&Manner { depth: Depth::Effort, least: "none".into(), ..Manner::new(Format::Chat) }, Places::Pixels));
     assert_eq!(w.stages, [Stage::Reaching, Stage::Trying, Stage::GoingOn]);
-    // both ways to the other language, then two questions, and the second one brings along what was said
-    assert_eq!(w.asked.len(), 4);
-    let m = w.asked[3].body["messages"].as_array().unwrap();
+    // both ways to the other language, then the question, the same without thinking, and one that brings along what was said
+    assert_eq!(w.asked.len(), 5);
+    let m = w.asked[4].body["messages"].as_array().unwrap();
+    assert!(m[4]["content"][1]["text"] == "Screen now, 1067x600 pixels:", "{}", m[4]);
     assert_eq!(m.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "tool", "user"]);
     let a = args.clone();
     let w = tried("", move |q| if q.path.ends_with("/v1/messages") { messages(&a) } else { nothing() }).await;
@@ -150,6 +151,30 @@ async fn it_is_kept_from_thinking() {
     .await;
     let f = w.found.unwrap();
     assert_eq!((f.manner.depth, f.manner.without.len(), f.thinks), (Depth::Thinking, 0, false));
+}
+
+#[tokio::test]
+async fn it_is_told_not_to_think_even_if_it_has_not() {
+    let args = hits(Places::Pixels, 0);
+    // as OpenAI has it: with functions it wants to hear that it is not to think
+    let a = args.clone();
+    let w = tried("/v1", only_chat(move |q| match q.body["reasoning_effort"].as_str() {
+        Some("none") => chat(&a, 0),
+        _ => no(400, "On this model, function tools conflict with the default 'reasoning_effort' in Chat Completions. To disable reasoning in Chat, set 'reasoning_effort' to 'none'."),
+    }))
+    .await;
+    let f = w.found.unwrap();
+    assert_eq!((f.manner.depth, f.manner.least.as_str(), f.manner.without.len()), (Depth::Effort, "none", 0));
+    assert_eq!(w.asked.iter().filter(|a| a.path.ends_with("/chat/completions")).count(), 3);
+    // it knows none of the words
+    let w = tried("/v1", only_chat(move |q| match ["reasoning_effort", "thinking", "enable_thinking", "reasoning"].iter().find(|k| q.body.get(**k).is_some()) {
+        Some(k) => no(400, &format!("Unknown parameter: {k}")),
+        None => chat(&args, 0),
+    }))
+    .await;
+    let f = w.found.unwrap();
+    assert_eq!(f.manner, Manner::new(Format::Chat));
+    assert!(!f.thinks && f.aims);
 }
 
 #[tokio::test]

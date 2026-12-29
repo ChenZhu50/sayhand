@@ -298,6 +298,8 @@ struct Window {
     hooks: Option<Hooks>,
     /// The user is signing in, or a service of theirs is being tried. Whoever goes somewhere else does not want it any more.
     doing: Option<tokio::task::AbortHandle>,
+    /// A service of theirs is being asked which models it has.
+    asking: Option<tokio::task::AbortHandle>,
 }
 
 thread_local! {
@@ -496,6 +498,13 @@ impl Window {
                 let (Some(side), app, [url, key, model]) = (side, self.app.clone(), ["url", "key", "model"].map(|k| s(k).to_string())) else { return };
                 self.doing = Some(self.later(async move { tried(&app, side, &url, &key, &model).await }));
             }
+            "models" => {
+                if let Some(a) = self.asking.take() {
+                    a.abort();
+                }
+                let (Some(side), n, app, [url, key]) = (side, m["n"].clone(), self.app.clone(), ["url", "key"].map(|k| s(k).to_string())) else { return };
+                self.asking = Some(self.later(async move { json!({"say": "models", "n": n, "names": offered(&app, side, &url, &key).await}) }));
+            }
             "use" => {
                 let Some(side) = side else { return };
                 let first = !self.app.accounts().ready();
@@ -612,6 +621,16 @@ fn other_account(why: &str) -> bool {
 /// What came of a try. `bad`: the line that is to blame, if it is one of them.
 fn tested(ok: bool, text: &str, bad: &str) -> Value {
     json!({"say": "tested", "ok": ok, "text": text, "bad": bad})
+}
+
+/// The models a service of the user's own says it has. Empty: it does not say, or does not answer.
+async fn offered(app: &App, side: Side, url: &str, key: &str) -> Vec<String> {
+    let (Ok(key), Ok(http)) = (app.accounts().key_for(side, url, key), crate::vision::client()) else { return vec![] };
+    let auth = key.map(Auth::Key);
+    match side {
+        Side::Work => probe::offers(&http, url, auth.as_ref()).await,
+        Side::Hear => hearing::offers(&http, url, auth.as_ref()).await,
+    }
 }
 
 /// Try a service of the user's own: a few small questions, and what comes of them in one sentence.
@@ -839,7 +858,7 @@ fn inside(app: Arc<App>) -> Result<()> {
             return Err(e.context(t("无法打开设置窗口", "The settings window can’t be opened")));
         }
     };
-    WINDOW.set(Some(Window { app, hwnd, controller: controller.clone(), web: web.clone(), news: channel(), mics: None, ready: false, loads: 0, ear: None, hooks: None, doing: None }));
+    WINDOW.set(Some(Window { app, hwnd, controller: controller.clone(), web: web.clone(), news: channel(), mics: None, ready: false, loads: 0, ear: None, hooks: None, doing: None, asking: None }));
     WINDOW.with_borrow(|x| {
         let x = x.as_ref().expect("just set");
         x.look_for_mics();

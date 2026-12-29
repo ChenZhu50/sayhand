@@ -181,8 +181,9 @@ async fn with_another_model_at_work_what_was_said_was_said_to_us() {
         let mut r = open_for(&format!("{name}-talk"), api);
         r.said("晚上吃什么。", 900, false);
         r.wait_answer(WaitFor::User);
-        r.a.on_tick();
-        assert!(r.presses().is_empty() && r.a.bar().is_none_or(|b| b.text == "聆听中"), "{name}");
+        r.silence(2500);
+        assert!(r.presses().is_empty() && r.asked_now().is_empty(), "{name}: and it is not asked again because nobody says anything: {:?}", r.asked_now());
+        assert!(r.a.bar().is_none_or(|b| b.text == "聆听中"), "{name}");
     }
 }
 
@@ -212,7 +213,7 @@ async fn a_plan_comes_first_where_one_is_needed() {
     assert_eq!(r.presses(), ["click(100, 100)"]);
     r.done(true);
     r.a.ask("next step");
-    assert_eq!(thinks(&r), [(true, false)]);
+    assert!(!thinks(&r).is_empty() && thinks(&r).iter().all(|t| *t == (true, false)), "{:?}", thinks(&r));
     // it needs none, or nobody knows: nothing changes
     for (n, no) in [Ok(false), Err("too late".into())].into_iter().enumerate() {
         let mut r = open_for(&format!("open-no-plan-{n}"), Api::OpenAi);

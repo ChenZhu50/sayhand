@@ -8,6 +8,8 @@ use crate::auth::Auth;
 use crate::key::Safe;
 use crate::ui::t;
 use crate::wire::{self, Answering, BadAddress, Depth, Extra, Format, Manner, Service as Working};
+pub use crate::offers::for_work as offers;
+use crate::offers::{alike, models};
 pub use crate::wire::Places;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -21,7 +23,6 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 /// One question. Some think for long before the first word, and they are not told yet not to.
 const PATIENCE: Duration = Duration::from_secs(90);
-const LIST: Duration = Duration::from_secs(10);
 const LINE: Duration = Duration::from_secs(20);
 /// Whatever happens, it is not asked more often than this.
 const MOST: u32 = 24;
@@ -143,18 +144,18 @@ impl Refusal {
         let s = String::from;
         match self {
             Self::Address(BadAddress::Unreadable) => s(t("地址无法识别", "The address can’t be read")),
-            Self::Address(BadAddress::Open) => s(t("地址要以 https:// 开头，不然 key 和截图会被路上的人看到", "The address must start with https://, or others could read your key and screen")),
-            Self::Address(BadAddress::Secret) => s(t("地址里不要带 key，把它填在 key 那一栏", "Don’t put the key in the address, enter it as the key")),
-            Self::Key => s(t("key 不对，或者没有权限用这个模型", "The key is wrong, or it may not use this model")),
+            Self::Address(BadAddress::Open) => s(t("地址不是 https:// 开头，Key 和截图会被别人看到", "The address doesn’t start with https://, so others could read your key and screen")),
+            Self::Address(BadAddress::Secret) => s(t("地址里带了 Key", "The address contains a key")),
+            Self::Key => s(t("Key 无效，或没有权限使用这个模型", "The key is invalid, or it may not use this model")),
             Self::Money => s(t("账户余额不足", "The account balance is empty")),
-            Self::Busy => s(t("服务正忙，或者请求太频繁，过一会儿再试", "The service is busy, try again later")),
-            Self::NoModel(like) if like.is_empty() => s(t("没有这个模型，检查一下模型名", "There is no such model, check the name")),
+            Self::Busy => s(t("服务正忙，或请求太频繁", "The service is busy")),
+            Self::NoModel(like) if like.is_empty() => s(t("没有这个模型", "There is no such model")),
             Self::NoModel(like) => format!("{}{}", t("没有这个模型。名字相近的有：", "There is no such model. Similar names: "), like.join(t("、", ", "))),
             Self::Blind => s(t("这个模型看不了图，不能用来操作电脑", "This model can’t see pictures, so it can’t work the computer")),
             Self::NoHands => s(t("能回答，但不会操作：它没有按要求调用工具", "It answers, but doesn’t call tools, so it can’t work the computer")),
-            Self::Unreachable => s(t("连不上，检查一下地址，或者代理是不是开着", "Can’t connect, check the address or your proxy")),
-            Self::NotAnApi => s(t("这个地址上没有找到能用的接口，检查一下地址", "No usable API was found at this address")),
-            Self::Deaf => s(t("能连上，但没听出字来，检查一下模型名", "It answers, but didn’t understand the test recording, check the model")),
+            Self::Unreachable => s(t("连不上", "Can’t connect")),
+            Self::NotAnApi => s(t("这个地址上没有找到能用的接口", "No usable API was found at this address")),
+            Self::Deaf => s(t("能连上，但没听出字来", "It answers, but didn’t understand the test recording")),
             Self::Other(e) => {
                 let e = words(e);
                 let cut: String = e.chars().take(SHOWN).collect();
@@ -360,7 +361,11 @@ pub async fn probe(http: &reqwest::Client, written: &str, model: &str, auth: Opt
                 }
                 return Ok(f);
             }
-            Err(Refusal::NoModel(_)) => Refusal::NoModel(alike(model, &models(http, written, auth).await)),
+            Err(Refusal::NoModel(_)) => {
+                let all = models(http, written, auth).await;
+                // it is there, only not for everybody
+                if all.iter().any(|m| m == model.trim()) { Refusal::Key } else { Refusal::NoModel(alike(model, &all)) }
+            }
             Err(r) => r,
         };
         if r.settles() {
@@ -373,51 +378,8 @@ pub async fn probe(http: &reqwest::Client, written: &str, model: &str, auth: Opt
     Err(worst)
 }
 
-/// The names of the models there, as far as the service tells them.
-pub async fn models(http: &reqwest::Client, written: &str, auth: Option<&Auth>) -> Vec<String> {
-    let header = header(auth).await;
-    let Ok(lists) = wire::lists(written) else { return vec![] };
-    let anthropic = written.to_lowercase().contains("anthropic");
-    for address in lists {
-        let ask = async {
-            let manner = Manner::new(if anthropic { Format::Messages } else { Format::Chat });
-            let r = manner.signed(http.get(&address), header.as_ref()).send().await.ok()?.error_for_status().ok()?;
-            let v: Value = r.json().await.ok()?;
-            let all = v["data"].as_array().or(v["models"].as_array()).or(v.as_array())?;
-            Some(all.iter().filter_map(|m| m["id"].as_str().or(m["name"].as_str()).or(m.as_str())).map(String::from).collect::<Vec<_>>())
-        };
-        if let Ok(Some(all)) = tokio::time::timeout(LIST, ask).await
-            && !all.is_empty()
-        {
-            return all;
-        }
-    }
-    vec![]
-}
-
 async fn header(auth: Option<&Auth>) -> Option<HeaderValue> {
     auth?.header().await.ok()
-}
-
-/// Up to three names that are written much like this one.
-pub fn alike(name: &str, all: &[String]) -> Vec<String> {
-    let bare = |s: &str| s.rsplit('/').next().unwrap_or(s).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
-    let mine = bare(name);
-    // how many letters have to be changed
-    let far = |a: &[char], b: &[char]| {
-        let mut row: Vec<usize> = (0..=b.len()).collect();
-        for (i, x) in a.iter().enumerate() {
-            let mut before = std::mem::replace(&mut row[0], i + 1);
-            for (j, y) in b.iter().enumerate() {
-                let here = (before + (x != y) as usize).min(row[j] + 1).min(row[j + 1] + 1);
-                before = std::mem::replace(&mut row[j + 1], here);
-            }
-        }
-        row[b.len()]
-    };
-    let mut near: Vec<(usize, &String)> = all.iter().map(|m| (far(&mine, &bare(m)), m)).filter(|(d, m)| *d <= mine.len().max(4) / 2 || bare(m).starts_with(&mine)).collect();
-    near.sort_by_key(|(d, m)| (*d, m.len()));
-    near.into_iter().take(3).map(|(_, m)| m.clone()).collect()
 }
 
 /// What an error says that is no matter of how the question is put.
@@ -447,7 +409,7 @@ impl Service<'_> {
     fn body(&self, with: With) -> Value {
         let mut parts = vec![json!({"type": "input_text", "text": TASK})];
         if with != With::NoPicture {
-            parts.push(self.screen());
+            parts.extend(self.screen());
         }
         // "none": it matters only once it is known how to say it
         let mut b = json!({"model": self.model, "stream": true, "reasoning": {"effort": "none"}, "instructions": RULES, "input": [{"role": "user", "content": parts}]});
@@ -457,8 +419,9 @@ impl Service<'_> {
         b
     }
 
-    fn screen(&self) -> Value {
-        json!({"type": "input_image", "image_url": self.picture, "detail": "original"})
+    /// As it is at work, too: whoever is not told the size may count in numbers of its own.
+    fn screen(&self) -> [Value; 2] {
+        [json!({"type": "input_text", "text": format!("Screen now, {}x{} pixels:", SIZE.0, SIZE.1)}), json!({"type": "input_image", "image_url": self.picture, "detail": "original"})]
     }
 
     fn redact(&self, s: &str) -> String {
@@ -550,6 +513,8 @@ impl Service<'_> {
                 }
                 // whoever thinks cannot be made to call a function: then rather no thinking
                 None if low.contains("thinking") && low.contains("tool_choice") && let Some((depth, least)) = calmer.next() => (m.depth, m.least) = (depth, least.into()),
+                // or it does think as long as nobody says that it is not to
+                None if m.depth == Depth::Silent && ["thinking", "reasoning", "effort"].iter().any(|w| low.contains(w)) && m.minding(&text).is_none() && let Some((depth, least)) = calmer.next() => (m.depth, m.least) = (depth, least.into()),
                 None => match m.yielding(&text) {
                     Some(next) => *m = next,
                     None if with == With::All => return Err(self.diagnosed(address, m, text).await),
@@ -586,6 +551,8 @@ impl Service<'_> {
         if seen.thought.is_some() {
             on(Stage::Calming);
             (m, seen) = self.calmed(address, m, seen).await;
+        } else if m.depth == Depth::Silent {
+            (m, seen) = self.hushed(address, m, seen).await;
         }
         on(Stage::GoingOn);
         let next = self.go_on(address, &mut m, &seen).await?;
@@ -594,6 +561,19 @@ impl Service<'_> {
         let (places, aims) = aims.unwrap_or_default();
         let thinks = next.thought.is_some();
         Ok(Found { address: address.into(), manner: m, places, aims, thinks, line: false, ms: next.ms })
+    }
+
+    /// It has not thought about so easy a question. About a harder one it might, so it is told not to, if it listens to any of the words.
+    async fn hushed(&self, address: &str, m: Manner, seen: Seen) -> (Manner, Seen) {
+        for (depth, least) in ways(m.format, address, self.model).into_iter().filter(|w| w.1 != "low") {
+            let next = Manner { depth, least: least.into(), ..m.clone() };
+            match self.ask(address, &next, &next.whole(&self.body(With::All))).await {
+                Ok(s) if s.good() && s.thought.is_none() => return (next, s),
+                Err(Fail::Status(400 | 422, _)) => {}
+                _ => break,
+            }
+        }
+        (m, seen)
     }
 
     /// The way in which it thinks the least and still does what it is told.
@@ -637,7 +617,8 @@ impl Service<'_> {
         loop {
             let mut whole = m.whole(&body);
             let results = first.calls.iter().map(|id| json!({"type": "function_call_output", "call_id": id, "output": "done"}));
-            let new: Value = results.chain([json!({"role": "user", "content": [{"type": "input_text", "text": AGAIN}, self.screen()]})]).collect();
+            let [size, picture] = self.screen();
+            let new: Value = results.chain([json!({"role": "user", "content": [{"type": "input_text", "text": AGAIN}, size, picture]})]).collect();
             let all = whole[m.format.field()].as_array_mut().expect("a list of ours");
             all.extend(m.kept(&first.kept));
             all.extend(m.said(&new));

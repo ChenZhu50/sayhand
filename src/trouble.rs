@@ -3,6 +3,9 @@
 use crate::config::Api;
 use crate::ui::t;
 
+/// An error with this in it is about a service the user has brought along, whoever else is asked besides.
+pub const OWN: &str = "自定义 API：";
+
 /// What the user is told. Whatever is none of these keeps the words of the place where it happened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Trouble {
@@ -22,6 +25,8 @@ pub enum Trouble {
     Offline,
     /// It has, but the service does not answer.
     Unreachable(Api),
+    /// The service that the user has brought along is there, and cannot be used for this: the address, the model or what it can do is wrong.
+    Unfit,
     /// The microphone delivers silence.
     Silent,
     /// It cannot be opened, or there is none.
@@ -46,7 +51,8 @@ pub enum Cure {
 impl Trouble {
     /// What stands behind the text of an error. `api`: whose service was asked. None: it is something else.
     pub fn of(error: &str, api: Api) -> Option<Self> {
-        let low = error.to_lowercase();
+        let own = error.contains(OWN);
+        let (low, api) = (error.to_lowercase(), if own { Api::Custom } else { api });
         let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
         // a number that stands alone, and not one inside an id
         let code = |n: &str| low.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == n);
@@ -57,16 +63,17 @@ impl Trouble {
             _ if has(&["country, region", "unsupported_country"]) => Self::Region(api),
             _ if has(&["invalid_api_key", "incorrect api key", "authentication fails", "已在设置中断开", "不是有效的 key"]) || code("401") => Self::Key(api),
             _ if has(&["rate_limit", "overloaded", "server is busy", "server_error"]) || ["429", "500", "502", "503", "529"].iter().any(|n| code(n)) => Self::Busy(api),
-            _ if has(&["error sending request", "dns", "connect", "timed out", "os error", "超时", "连接", "中断", "无响应"]) => {
+            _ if has(&["error sending request", "dns", "连不上", "connect", "timed out", "os error", "超时", "连接", "中断", "无响应"]) => {
                 if online() { Self::Unreachable(api) } else { Self::Offline }
             }
+            _ if own => Self::Unfit,
             _ => return None,
         })
     }
 
     /// Asking again does not help: the user has to do something first.
     pub fn lasts(self) -> bool {
-        matches!(self, Self::Key(_) | Self::Money(_) | Self::Used | Self::Login | Self::Region(_))
+        matches!(self, Self::Key(_) | Self::Money(_) | Self::Used | Self::Login | Self::Region(_) | Self::Unfit)
     }
 
     pub fn text(self) -> String {
@@ -86,6 +93,7 @@ impl Trouble {
             Self::Region(a) => t(format!("{} 在当前地区不可用", who(a)), format!("{} isn’t available here", who(a))),
             Self::Offline => t("网络未连接", "No internet connection").into(),
             Self::Unreachable(a) => t(format!("无法连接 {}", who(a)), format!("Can’t reach {}", who(a))),
+            Self::Unfit => t("自定义 API 无法使用", "Your API can’t be used").into(),
             Self::Silent => t("麦克风没有声音", "No sound from the microphone").into(),
             Self::NoMic => t("无法使用麦克风", "The microphone can’t be used").into(),
             Self::Lost => t("未能完成", "Couldn’t finish").into(),
@@ -95,7 +103,7 @@ impl Trouble {
 
     pub fn cure(self) -> Option<Cure> {
         Some(match self {
-            Self::Key(_) | Self::Login | Self::Region(_) | Self::Silent | Self::NoMic => Cure::Settings,
+            Self::Key(_) | Self::Login | Self::Region(_) | Self::Unfit | Self::Silent | Self::NoMic => Cure::Settings,
             Self::Money(Api::DeepSeek) => Cure::Web("pay-deepseek"),
             Self::Money(Api::OpenAi) => Cure::Web("pay-api"),
             // where that is paid for is known to nobody here
@@ -147,6 +155,10 @@ mod tests {
             ("请求超时", OpenAi, Some(Trouble::Unreachable(OpenAi))),
             ("ChatGPT 订阅额度已用完，或达到为本程序设置的上限：https://x", OpenAi, Some(Trouble::Used)),
             ("凭据续期失败", OpenAi, None),
+            // whoever else is at work
+            ("自定义 API：HTTP 401 Key 无效", DeepSeek, Some(Trouble::Key(Api::Custom))),
+            ("自定义 API：连不上", OpenAi, Some(Trouble::Unreachable(Api::Custom))),
+            ("自定义 API：这个模型看不了图，不能用来操作电脑", OpenAi, Some(Trouble::Unfit)),
             // part of an id
             ("no such thing: req_a401f4290", OpenAi, None),
             ("无法识别的动作 jump", OpenAi, None),
@@ -157,7 +169,7 @@ mod tests {
 
     #[test]
     fn the_words_fit_beside_the_ball() {
-        for w in [Trouble::Key(Api::DeepSeek), Trouble::Region(Api::OpenAi), Trouble::Silent, Trouble::Budget] {
+        for w in [Trouble::Key(Api::DeepSeek), Trouble::Unfit, Trouble::Region(Api::OpenAi), Trouble::Silent, Trouble::Budget] {
             assert!(w.text().chars().count() < 40 && !w.text().contains(['。', '，']));
             assert_eq!(w.cure().is_none(), w.button().is_empty());
         }

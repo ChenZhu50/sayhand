@@ -107,7 +107,6 @@ fn an_address_may_be_written_in_many_ways() {
     }
     // what somebody needs to get through stays
     assert_eq!(of("https://x.com/v1/chat/completions?api-version=2")[0], "Chat https://x.com/v1/chat/completions?api-version=2");
-    assert_eq!(lists("https://x.com/v1/chat/completions").unwrap(), ["https://x.com/v1/models"]);
 }
 
 #[test]

@@ -2841,6 +2841,10 @@ impl Agent {
                 // it waits for the rest of a sentence that is there by now
                 let half = !f.quick && f.known.open && !self.task.open && matches!(f.waits, Some(WaitFor::User));
                 let waits = f.waits.filter(|_| !half);
+                if self.open_mic() && !self.asks_who_is_meant() && waits == Some(WaitFor::User) && !f.known.open && f.known.heard == self.task.heard.len() {
+                    // it knew that these were all the words, so the silence after them says nothing new
+                    self.task.silence_looks = SILENCE_LOOKS;
+                }
                 if f.abort.is_none() {
                     self.line_failures = 0;
                 }

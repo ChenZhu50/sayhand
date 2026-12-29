@@ -264,7 +264,7 @@ impl Agent {
     }
 
     /// Only DeepSeek is asked that on the side: it costs next to nothing there and is known within half a second.
-    fn asks_who_is_meant(&self) -> bool {
+    pub(super) fn asks_who_is_meant(&self) -> bool {
         self.cfg.provider.api == crate::config::Api::DeepSeek
     }
 

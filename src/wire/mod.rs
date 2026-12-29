@@ -213,11 +213,6 @@ pub fn addresses(written: &str) -> Result<Vec<(Format, String)>, BadAddress> {
     Ok(formats.into_iter().flat_map(|f| roots(&base).into_iter().map(move |r| (f, under(&r, f.path())))).collect())
 }
 
-/// Where the list of models may be.
-pub fn lists(written: &str) -> Result<Vec<String>, BadAddress> {
-    Ok(roots(&base(written)?.0).iter().map(|r| under(r, "models")).collect())
-}
-
 // ---- questions ----
 
 impl Manner {
@@ -244,7 +239,7 @@ impl Manner {
     }
 
     /// The same, but only if it says what it minds.
-    fn minding(&self, error: &str) -> Option<Self> {
+    pub fn minding(&self, error: &str) -> Option<Self> {
         let low = error.to_lowercase();
         let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
         let named = |e: Extra| match e {

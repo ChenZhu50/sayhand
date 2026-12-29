@@ -36,6 +36,7 @@ mod listener;
 mod live_rtc;
 mod log;
 mod memory;
+mod offers;
 mod overlay;
 mod phrases;
 mod pointer_lease;
@@ -227,6 +228,17 @@ async fn authorize(cfg: &config::Config) -> Result<Auth> {
     Ok(Auth::Plan(p))
 }
 
+/// Why the user's own service cannot be used, in a way that `trouble` understands. `what`: which of the two it is.
+fn refused(what: &str, r: probe::Refusal) -> anyhow::Error {
+    let code = match r {
+        probe::Refusal::Key => "HTTP 401 ",
+        probe::Refusal::Money => "HTTP 402 ",
+        probe::Refusal::Busy => "HTTP 503 ",
+        _ => "",
+    };
+    anyhow::anyhow!("{}{what}{code}{}", trouble::OWN, r.text())
+}
+
 /// How to talk to the service that the user has brought along; None: it is one of those the program knows. That was found out when it was
 /// entered. Whoever has written it into the settings by hand waits for it now.
 async fn own_service(cfg: &config::Config, auth: &Auth, http: &reqwest::Client) -> Result<Option<Arc<wire::Service>>> {
@@ -238,7 +250,7 @@ async fn own_service(cfg: &config::Config, auth: &Auth, http: &reqwest::Client) 
         Some(f) => f,
         None => {
             println!("第一次使用 {}，先试一下它的接口", b.model);
-            let f = probe::probe(http, &b.url, &b.model, Some(auth), |_| ()).await.map_err(|r| anyhow::anyhow!("{}", r.text()))?;
+            let f = probe::probe(http, &b.url, &b.model, Some(auth), |_| ()).await.map_err(|r| refused("", r))?;
             if let Err(e) = probe::keep(&f, &b.url, &b.model) {
                 println!("试出来的结果没有存下来，下次启动会再试：{e:#}");
             }
@@ -255,7 +267,7 @@ async fn own_ears(to: &config::Transcribe, key: &key::Key, http: &reqwest::Clien
         return Ok(h);
     }
     println!("第一次使用 {}，先试一下它的接口", to.model);
-    let h = hearing::probe(http, &to.url, &to.model, Some(&Auth::Key(key.clone()))).await.map_err(|r| anyhow::anyhow!("{}{}", ui::t("听写：", "Speech: "), r.text()))?;
+    let h = hearing::probe(http, &to.url, &to.model, Some(&Auth::Key(key.clone()))).await.map_err(|r| refused(ui::t("听写：", "Speech: "), r))?;
     if let Err(e) = hearing::keep(&h, &to.url, &to.model) {
         println!("试出来的结果没有存下来，下次启动会再试：{e:#}");
     }

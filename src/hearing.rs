@@ -8,6 +8,8 @@ use crate::audio::{self, RATE};
 use crate::auth::Auth;
 use crate::config::Lang;
 use crate::key::Safe;
+pub use crate::offers::for_speech as offers;
+use crate::offers::{alike, models};
 use crate::probe::{Refusal, keep_in, kept_in, meaning, seconds};
 use crate::transcriber::{self, wav};
 use crate::ui::t;
@@ -118,7 +120,9 @@ fn places(written: &str, model: &str) -> Result<Vec<(Way, String)>, BadAddress> 
         Some(p) => vec![(Way::Form, wire::under(&base, p))],
         None if chat => messages.collect(),
         None => {
-            let forms = under(Way::Form, FORM);
+            // DeepSeek has its form in a place of its own
+            let own = if host == "api.deepseek.com" { Some((Way::Form, format!("https://{host}/v1/tools/asr"))) } else { None };
+            let forms: Vec<_> = own.into_iter().chain(under(Way::Form, FORM)).collect();
             let low = model.to_lowercase();
             if ["realtime", "streaming", "live"].iter().any(|w| low.contains(w)) {
                 open.into_iter().chain(forms).chain(messages).collect()
@@ -384,7 +388,9 @@ async fn tried(http: &reqwest::Client, written: &str, model: &str, auth: Option<
         }
     }
     if worst == Refusal::NoModel(vec![]) {
-        worst = Refusal::NoModel(crate::probe::alike(model, &crate::probe::models(http, written, auth).await));
+        let all = models(http, written, auth).await;
+        // it is there, only that it does something else
+        worst = if all.iter().any(|m| m == model) { Refusal::Deaf } else { Refusal::NoModel(alike(model, &all)) };
     }
     Err(worst)
 }
