@@ -63,6 +63,9 @@ Other windows and the taskbar can still be clicked. It would work if the user st
 );
 /// Changed samples near the target, or anywhere for typing, that count as a small reaction; a blinking caret stays below.
 const SMALL_CHANGE: u32 = 24;
+/// Nothing is begun so soon after a click, a turn of the wheel or a key of the user, and nothing is typed so soon after a key.
+const AFTER_A_TOUCH: Duration = Duration::from_millis(800);
+const AFTER_A_KEY: Duration = Duration::from_millis(1500);
 const OTHER_WINDOW: Why = ("another window came to the front after your screenshot", "前台窗口已切换");
 const OTHER_DISPLAY: Why = ("the view moved to another screen after your screenshot", "画面已切换到另一块屏幕");
 pub const TARGET_CHANGED: Why = ("the target area changed after your screenshot", "目标区域已变化");
@@ -674,6 +677,23 @@ impl Executor {
         Ok(())
     }
 
+    /// Nothing is begun while the user drags something or has only just done something, and nothing is typed in between their own letters.
+    fn wait_for_hands(&mut self, gen_: u64, a: &Action) -> Result<(), Kind> {
+        let (keys, t0) = (if matches!(a, Action::Type { .. }) { AFTER_A_KEY } else { AFTER_A_TOUCH }, Instant::now());
+        // what we hold down ourselves is a step half done
+        while !self.practice && !self.grip.holds() {
+            let drags = self.body.buttons_held();
+            if drags && t0.elapsed() > self.patience {
+                return Err(Kind::Stale(MOUSE_BUSY));
+            }
+            if !drags && !self.lease.just_used(AFTER_A_TOUCH, keys) {
+                break;
+            }
+            self.pass(gen_, Instant::now() + Duration::from_millis(5))?;
+        }
+        Ok(())
+    }
+
     /// Bring the user's pointer to the target, do something there, and put it back whatever happened.
     /// With `park` it stays there until the user moves the mouse or the next step begins.
     fn borrow(&mut self, gen_: u64, to: Point, basis: &Basis, park: bool, f: impl FnOnce(&mut Self) -> Result<(), Kind>) -> Result<(), Kind> {
@@ -790,6 +810,7 @@ impl Executor {
 
     /// `whole`: this is all there is to the step, so the next one of the same answer may come as soon as it can be done.
     fn press_and_release(&mut self, gen_: u64, a: &Action, basis: Option<&Basis>, started: &mut Option<Instant>, whole: bool) -> Result<bool, Kind> {
+        self.wait_for_hands(gen_, a)?;
         let before = self.store.latest();
         self.press(gen_, a, basis, started)?;
         self.free();
@@ -1004,6 +1025,8 @@ mod tests {
         /// An administrator window is in front and covers x < `admin_right`.
         admin: AtomicBool,
         admin_right: std::sync::atomic::AtomicI32,
+        /// The user has a button of the mouse down.
+        drags: AtomicBool,
         /// Runs while a button is being pressed.
         meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
@@ -1056,6 +1079,9 @@ mod tests {
         }
         fn out_of_reach(&self) -> bool {
             self.s.admin.load(Ordering::Relaxed)
+        }
+        fn buttons_held(&self) -> bool {
+            self.s.drags.load(Ordering::Relaxed)
         }
         fn out_of_reach_at(&self, x: i32, _: i32) -> bool {
             self.out_of_reach() && x < self.s.admin_right.load(Ordering::Relaxed)
@@ -1143,8 +1169,11 @@ mod tests {
         fn go(&self, action: Action) -> Kind {
             self.outcome(action).kind
         }
-        fn outcome(&self, action: Action) -> Outcome {
+        fn job(&self, action: Action) {
             self.tx.send(Job::Do { gen_: 1, step: 0, action, basis: self.basis.clone(), follows: false }).unwrap();
+        }
+        fn outcome(&self, action: Action) -> Outcome {
+            self.job(action);
             self.rx.recv_timeout(Duration::from_secs(3)).unwrap()
         }
         /// A picture like the first one with a small dark patch, once the body has done something.
@@ -1419,6 +1448,48 @@ mod tests {
         assert_eq!(r.go(Action::Click { x: 100, y: 300 }), Kind::Stale(MOUSE_BUSY));
         assert!(r.events().is_empty(), "the pointer was not touched");
         on.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn nothing_is_begun_while_the_user_has_a_hand_on_it() {
+        let (ms, save) = (Duration::from_millis, || Action::Hotkey { keys: "ctrl+s".into() });
+        let r = rig(Speed::Fast);
+        let ago = |r: &Rig, key: bool, t: u64| r.lease.touched(key, Instant::now() - ms(t));
+        let took = |r: &Rig, a: Action| {
+            let t = Instant::now();
+            assert!(matches!(r.go(a), Kind::Done { .. }));
+            t.elapsed()
+        };
+        // they drag something: the step waits until they have let go, and a little longer
+        r.s.drags.store(true, Ordering::Relaxed);
+        r.job(save());
+        nap(120);
+        assert!(r.events().is_empty(), "nothing is pressed in the middle of it");
+        ago(&r, false, 650);
+        r.s.drags.store(false, Ordering::Relaxed);
+        nap(60);
+        assert!(r.events().is_empty(), "nor right after it");
+        assert!(matches!(r.rx.recv().unwrap().kind, Kind::Done { .. }) && !r.events().is_empty());
+        // whoever goes on dragging is not waited for for ever
+        r.s.drags.store(true, Ordering::Relaxed);
+        assert_eq!(r.go(save()), Kind::Stale(MOUSE_BUSY));
+        r.s.drags.store(false, Ordering::Relaxed);
+        r.events();
+        // a second after a key a shortcut may come, but no text
+        ago(&r, false, 5000);
+        ago(&r, true, 1000);
+        let (quick, text) = (took(&r, save()), Action::Type { text: "a".into() });
+        ago(&r, true, 1100);
+        let slow = took(&r, text);
+        assert!(slow > quick + ms(200), "{quick:?} {slow:?}");
+        // when they take over in the meantime the step is broken off
+        ago(&r, false, 0);
+        r.job(save());
+        nap(50);
+        r.events();
+        r.gen_.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(r.rx.recv().unwrap().kind, Kind::Aborted { typed: 0 });
+        assert!(r.events().is_empty());
     }
 
     #[test]

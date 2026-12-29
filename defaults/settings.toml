@@ -96,7 +96,7 @@ max_settle_ms = 1500               # take the screenshot after this long even if
 
 [session]
 ask_first = true                   # confirm irreversible steps (send, delete, pay)
-go_on_s = 3.0                      # after a click or key of yours, look again and carry on once you have kept still this long; longer each time it happens; 0: wait for your words
+go_on_s = 0.8                      # after a click or key of yours, look again and go on from there once you have kept still this long (moving the mouse does not count); longer each time it happens; 0: wait for your words
 task_clear_s = 45                  # drop unnamed tasks after this many idle seconds
 wait_screen_s = 600                # look again after waiting this long for the screen to change
 away_s = 1800                      # disconnect after this many seconds without speech or input; 0: never. Not with live = "deepseek", where silence costs nothing

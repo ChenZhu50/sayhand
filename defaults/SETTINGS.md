@@ -133,7 +133,7 @@ When it starts to act. "Just talk" means: only when `live` is not empty.
 ### [session]
 
 - `ask_first` (true): ask the user before sending, deleting or paying.
-- `go_on_s` (3.0): after the user touched mouse or keyboard, carry on once they have been still for so many seconds. 0: wait for their words.
+- `go_on_s` (0.8): after the user clicked, scrolled or typed, look again once they have been still for so many seconds; the model decides whether it goes on or waits. Moving the mouse does not count. Longer each time it happens. 0: wait for their words.
 - `task_clear_s` (45): a task without a name is over after so many idle seconds.
 - `wait_screen_s` (600): while waiting for the screen to change, look again after so many seconds at the latest.
 - `away_s` (1800): disconnect after so many seconds without speech or input. 0: never.

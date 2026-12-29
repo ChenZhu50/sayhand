@@ -66,14 +66,10 @@ pub struct Face {
     pub mic: bool,
     /// There is nobody who could write down what is said.
     pub typed_only: bool,
-    /// The user has taken mouse and keyboard, and the work rests.
-    pub paused: bool,
     /// What the user has to confirm.
     pub question: Option<String>,
     /// The connection is gone, and it waits before it tries again.
     pub lost: bool,
-    /// The task has a name, which stands in the bar.
-    pub named: bool,
     /// The display in use: x, y, width, height; and its scaling.
     pub place: Option<([i32; 4], f32)>,
 }

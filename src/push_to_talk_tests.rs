@@ -139,7 +139,7 @@ async fn the_mouse_and_the_stop_button_work_while_the_user_talks() {
     let id = r.flight();
     r.reply(id, Action::OpenApp { name: "记事本".into() });
     let (talk, before) = (r.press(), r.a.generation.load(Ordering::Relaxed));
-    r.a.on_guard(GuardEv::Takeover(Touch::Button));
+    r.a.on_guard(GuardEv::Takeover(Touch::Button, None));
     assert!(r.a.paused.is_some() && r.a.generation.load(Ordering::Relaxed) > before, "the click counts at once");
     r.written_down(talk, Ok("不用打开了，直接写"));
     assert!(r.a.paused.is_none() && r.a.task.heard.ends_with("直接写"));
@@ -251,7 +251,7 @@ async fn after_the_user_took_over_any_sentence_goes_on() {
     let id = r.flight();
     r.reply(id, Action::OpenApp { name: "记事本".into() });
     r.done(true);
-    r.a.on_guard(GuardEv::Takeover(Touch::Button));
+    r.a.on_guard(GuardEv::Takeover(Touch::Button, None));
     assert!(r.a.paused.is_some());
     // pressed by mistake: the user still has the mouse
     let talk = r.press();
@@ -827,7 +827,7 @@ async fn talking_goes_on_after_the_mouse_was_taken() {
     let mut r = held("mouse-held", None);
     r.type_in("算一加一");
     r.reply(r.flight(), Action::Click { x: 100, y: 100 });
-    r.a.on_guard(GuardEv::Takeover(Touch::Button));
+    r.a.on_guard(GuardEv::Takeover(Touch::Button, None));
     assert!(r.a.paused.is_some());
     let talk = r.press();
     r.a.on(Ev::SoFar(talk, "继续，点右边".into()));

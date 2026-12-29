@@ -163,6 +163,11 @@ const PRESSED_STOP: &str = "停止按钮";
 const CONFIRMED: &str = "the user confirmed; do exactly this step now, once";
 const STOPPED: &str = "The user stopped this before it was finished.";
 const FINISHED: &str = "It was finished.";
+/// So many of the things the user has done while the work rested are told to the model, and kept.
+const TOUCHES_TOLD: usize = 4;
+const TOUCHES_KEPT: usize = 12;
+/// What the user did themselves, and where; never which key.
+type Touched = (Touch, Option<(i32, i32)>);
 
 pub enum Ev {
     Listen(u64, ListenEv),
@@ -218,6 +223,8 @@ struct Step {
     /// What was to be done to the computer, with the places on the virtual desktop. `text` has them as they are on the picture that is
     /// uploaded along with it, or the model would press where its picture has something else.
     acts: Vec<Action>,
+    /// This is no step of ours: what the user has done meanwhile, and where on the virtual desktop.
+    theirs: Option<Vec<Touched>>,
 }
 
 /// One line of the log, and the last step it is about.
@@ -241,7 +248,7 @@ impl Step {
     }
 
     fn plain(id: usize, text: &str, label: &str, result: &str) -> Self {
-        Self { id, flight: 0, text: text.into(), label: label.into(), private: false, mark: false, made: None, result: result.into(), call: String::new(), point: None, unmoved: false, what: None, words: None, acts: vec![] }
+        Self { id, flight: 0, text: text.into(), label: label.into(), private: false, mark: false, made: None, result: result.into(), call: String::new(), point: None, unmoved: false, what: None, words: None, acts: vec![], theirs: None }
     }
 
     /// From now on it is told with the places as they are on this picture.
@@ -249,6 +256,33 @@ impl Step {
         if self.acts.iter().any(|a| a.point().is_some()) {
             let on = |a: &Action| a.clone().with_points(|p| frame.from_desktop(p.0 as f32, p.1 as f32, sent)).describe();
             self.text = self.acts.iter().map(on).collect::<Vec<_>>().join(THEN);
+        }
+        let Some(all) = self.theirs.as_ref().filter(|t| !t.is_empty()) else { return };
+        let place = |p: (i32, i32)| {
+            let (x, y) = frame.from_desktop(p.0 as f32, p.1 as f32, sent);
+            if x >= 0 && y >= 0 && x < sent.0 as i32 && y < sent.1 as i32 { format!("at ({x}, {y})") } else { "on another screen".into() }
+        };
+        let mut did: Vec<String> = all.iter().map(|&(touch, at)| match (touch, at.map(place)) {
+            (Touch::Key, _) => "typed something".into(),
+            (Touch::Button, Some(p)) => format!("clicked {p}"),
+            (Touch::Button, None) => "clicked, but that reached no program".into(),
+            (Touch::Wheel, Some(p)) => format!("scrolled {p}"),
+            (Touch::Wheel, None) => "scrolled, but that reached no program".into(),
+        }).collect();
+        did.dedup();
+        let left = did.len().saturating_sub(TOUCHES_TOLD);
+        let more = if left > 0 { "... " } else { "" };
+        self.result = format!("{more}they {}; the screen may be different now", did[left..].join(", then "));
+    }
+
+    /// The user does something more. A turn of the wheel and a word are many events, but one thing they do.
+    fn also(&mut self, t: Touched) {
+        if let Some(all) = &mut self.theirs {
+            all.pop_if(|last| last.0 == t.0 && t.0 != Touch::Button);
+            all.push(t);
+            if all.len() > TOUCHES_KEPT {
+                all.remove(0);
+            }
         }
     }
 
@@ -908,6 +942,8 @@ pub struct Agent {
     paused: Option<(Instant, usize)>,
     /// When the user last pressed something themselves.
     touch: Instant,
+    /// Whether they have a button of the mouse down.
+    drags: fn() -> bool,
     next: Arc<Next>,
     confirm: Option<Confirm>,
     dirty: bool,
@@ -985,6 +1021,8 @@ impl Agent {
         let now = Instant::now();
         let snaps = Snaps::start(&p.cfg.log);
         let Parts { cfg, view, log, ledger, vision, store, pages, generation, next, tip, jobs, tx, ink, opts, hearing, memory } = p;
+        // tests must not depend on what the user is doing meanwhile
+        let drags: fn() -> bool = if opts.sim.is_some() || cfg!(test) { || false } else { || crate::input::real_buttons_held(&[]) };
         let practice = !opts.execute && opts.sim.is_none();
         let news = tx.clone();
         let tracker = Tracker::start(store.clone(), ink.watch.clone(), move |n| news.send(Ev::Track(n)).is_ok());
@@ -1049,6 +1087,7 @@ impl Agent {
             rows: vec![],
             paused: None,
             touch: now,
+            drags,
             next,
             confirm: None,
             dirty: false,
@@ -1315,10 +1354,8 @@ impl Agent {
             hears: self.recording() || self.coming || up && matches!(self.hearing, Hearing::Always { .. }) && self.monitor.voice(),
             mic: if live { up } else { self.recording() },
             typed_only: matches!(self.hearing, Hearing::Held(None)),
-            paused: self.paused.is_some(),
             question: self.confirm.as_ref().map(|c| c.what.clone()),
             lost: self.reopen.is_some(),
-            named: self.name.is_some(),
             place: self.view.displays().get(self.display).map(|d| ([d.x, d.y, d.w as i32, d.h as i32], d.scale as f32 / 100.0)),
         }
     }
@@ -1801,6 +1838,9 @@ impl Agent {
         self.paused = None;
         self.log.ev("resume", json!({}));
         say!("▶ 继续");
+        // an answer to a picture from before may do what the user has done by now; one that only draws is in nobody's way
+        let draws = self.marking.is_some();
+        self.drop_flights(|f| !draws && !f.quick && !f.looks() && f.known.asked < since);
         true
     }
 
@@ -1811,16 +1851,13 @@ impl Agent {
         (s > 0.0).then(|| Duration::from_secs_f64(s) * (1 << self.task.taken.saturating_sub(1).min(3)))
     }
 
-    /// How long the user has not touched mouse and keyboard.
-    fn untouched(&self) -> Duration {
-        // tests must not depend on what the user is doing meanwhile
-        let hands = if self.opts.sim.is_some() || cfg!(test) { Duration::MAX } else { crate::input::real_untouched() };
-        self.touch.elapsed().min(hands)
-    }
-
-    /// The user has let go of mouse and keyboard, and has not said that it is over. The model sees what they did, and goes on from there.
+    /// The user has let go of mouse and keyboard, and has not said that it is over. The model sees what they did, and says how to go on.
+    /// Moving the mouse is nothing: whoever reads along does that all the time.
     fn hands_off(&mut self, quiet: Duration) {
-        let still = self.paused.is_some() && self.pause().is_some_and(|p| self.untouched() >= p);
+        if self.paused.is_some() && (self.drags)() {
+            self.touch = Instant::now();
+        }
+        let still = self.paused.is_some() && self.pause().is_some_and(|p| self.touch.elapsed() >= p);
         // whoever is speaking may be saying that it is over
         let speaks = crate::type_box::is_open() || self.listening() || quiet < Duration::from_millis(self.cfg.live.pause_ms);
         if !still || speaks || self.acting.is_some() || self.confirm.is_some() || self.session.as_ref().is_none_or(|s| !s.up) {
@@ -2144,7 +2181,7 @@ impl Agent {
             CLICKED => note("clicked", &[]),
             LOST => note("lost", &[]),
             TIDY => note("tidy", &[]),
-            HANDS_OFF => note("hands_off", &[("seconds", self.untouched().as_secs())]),
+            HANDS_OFF => note("hands_off", &[("seconds", self.touch.elapsed().as_secs().max(1))]),
             WATCHED => note("watched", &[]),
             _ => {}
         }
@@ -3450,6 +3487,7 @@ impl Agent {
         }
         let Some(mut a) = self.acting.take_if(|a| a.running == Some(o.step)) else { return };
         let times = self.pressed_here(o.step);
+        let by = if self.paused.is_some() { ", because the user took over" } else { "" };
         let Some(st) = self.task.steps.iter_mut().find(|s| s.id == o.step) else { return };
         // what was done, and nothing about whether it helped: that is for the model to see on the next picture
         st.result = match &o.kind {
@@ -3460,8 +3498,8 @@ impl Agent {
             Kind::Done { .. } => "done".into(),
             Kind::Stale((why, _)) => format!("skipped, nothing was pressed: {why}"),
             Kind::Covered(id) => format!("skipped, nothing was pressed: your own mark {id:?} lies over the target"),
-            Kind::Aborted { typed: 0 } => "stopped before it took effect".into(),
-            Kind::Aborted { typed } => format!("stopped after {typed} characters"),
+            Kind::Aborted { typed: 0 } => format!("stopped before it took effect{by}"),
+            Kind::Aborted { typed } => format!("stopped after {typed} characters{by}"),
             Kind::Failed((why, _)) => format!("failed: {why}"),
         };
         st.unmoved = o.kind == Kind::Done { changed: false } && ["click(", "double_click(", "right_click("].iter().any(|k| st.text.starts_with(k));
@@ -3714,7 +3752,7 @@ impl Agent {
                 self.close_session(HOTKEY);
             }
             // whoever types needs the keyboard for that, so the work waits
-            GuardEv::Front(Press::Ball) => self.on_guard(GuardEv::Takeover(Touch::Key)),
+            GuardEv::Front(Press::Ball) => self.takes_over(None),
             GuardEv::Front(Press::Mic) => self.open_by_hand(),
             GuardEv::Front(_) => {}
             GuardEv::Again => self.try_again(),
@@ -3732,31 +3770,39 @@ impl Agent {
                 self.deaf_until = Instant::now() + DEAF;
                 say!("■ 已停止");
             }
-            GuardEv::Takeover(touch) => {
-                self.touch = Instant::now();
-                let going = !self.task.steps.is_empty() && self.task.finished.is_none() && !self.task.resting;
-                // before the first step there is nothing to stop: the user may click where the command is meant to go
-                let busy = self.acting.is_some() && self.marking.is_none() || going;
-                if busy && self.paused.is_none() && self.confirm.is_none() {
-                    // the executor stops; drawing and writing may go on, as they are in nobody's way
-                    self.generation.fetch_add(1, Ordering::Relaxed);
-                    self.acting.take_if(|a| a.running.is_none() && self.marking.is_none());
-                    self.drop_flights(|f| f.quick || f.used);
-                    self.dirty = false;
-                    self.paused = Some((Instant::now(), self.task.heard.len()));
-                    self.task.taken += 1;
-                    self.counter += 1;
-                    let id = self.counter as usize;
-                    self.task.steps.push(Step::plain(id, "the user took over mouse and keyboard", "", "the screen may be different now"));
-                    self.log.ev("takeover", json!({"what": format!("{touch:?}")}));
-                    let how = if self.whole() { format!("{}继续", self.how_to_talk()) } else { "说话继续".into() };
-                    let alone = self.pause().map_or(String::new(), |p| format!("停手 {} 秒后接着做，或", p.as_secs_f64()));
-                    say!("‖ 已暂停（{touch}），{alone}{how}");
-                }
-                self.on_user_touch(touch);
-            }
+            GuardEv::Takeover(touch, at) => self.takes_over(Some((touch, at))),
             GuardEv::Close(id) => self.on_close(id),
         }
+    }
+
+    /// The user does something themselves. `did`: what; None if they want to write to us, which needs the keyboard as well.
+    fn takes_over(&mut self, did: Option<Touched>) {
+        let touch = did.map_or(Touch::Key, |d| d.0);
+        self.touch = Instant::now();
+        let going = !self.task.steps.is_empty() && self.task.finished.is_none() && !self.task.resting;
+        // before the first step there is nothing to stop: the user may click where the command is meant to go
+        let busy = self.acting.is_some() && self.marking.is_none() || going;
+        if busy && self.paused.is_none() && self.confirm.is_none() {
+            // the executor stops; drawing and writing may go on, as they are in nobody's way
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            self.acting.take_if(|a| a.running.is_none() && self.marking.is_none());
+            self.drop_flights(|f| f.quick || f.used);
+            self.dirty = false;
+            self.paused = Some((Instant::now(), self.task.heard.len()));
+            self.task.taken += 1;
+            self.counter += 1;
+            let id = self.counter as usize;
+            let what = if did.is_some() { "the user took over mouse and keyboard" } else { "the user opened the box to write to you" };
+            self.task.steps.push(Step { theirs: Some(vec![]), ..Step::plain(id, what, "", "the screen may be different now") });
+            self.log.ev("takeover", json!({"what": format!("{touch:?}"), "at": did.and_then(|d| d.1)}));
+            let how = if self.whole() { format!("{}继续", self.how_to_talk()) } else { "说话继续".into() };
+            let alone = self.pause().map_or(String::new(), |p| format!("停手 {} 秒后接着做，或", p.as_secs_f64()));
+            say!("‖ 已暂停（{touch}），{alone}{how}");
+        }
+        if self.paused.is_some() && let Some(d) = did && let Some(s) = self.task.steps.iter_mut().rfind(|s| s.theirs.is_some()) {
+            s.also(d);
+        }
+        self.on_user_touch(touch);
     }
 
     /// The model wants to see earlier screens again.
@@ -3875,7 +3921,7 @@ impl Agent {
             self.on_display(d);
         }
         if let Some((_, at)) = self.opts.touch.pop_front_if(|(t, _)| self.log.since_audio().is_some_and(|a| a > *t)) {
-            self.on_guard(GuardEv::Takeover(Touch::Button));
+            self.on_guard(GuardEv::Takeover(Touch::Button, at));
             if let (Some((x, y)), Some(s)) = (at, &self.opts.sim) {
                 s.apply(&Action::Click { x, y });
             }

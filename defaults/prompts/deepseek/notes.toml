@@ -51,7 +51,7 @@ still_open = "手上这件事还没有 done，所以屋里说的话都会给你�
 just_done = "手上这件事 {seconds} 秒前就办完了，用户多半一直在看结果。现在说的话，多半是看完了要接着往下做：从眼前的画面接着来，不用从头开始。要的是另一件要花一阵子的事，就用 task 起个新名字。也可能他是在跟别人说话或者自言自语，不是对你说的就 wait for=user。"
 
 # the user had taken the mouse or typed, and has kept still since ([session] go_on_s)
-hands_off = "用户刚才自己动了鼠标或键盘，现在停手 {seconds} 秒了，没有说不要做。看新截图再定：只是碰了一下，就从现在的画面接着做；他已经替你做了的，不用再做；他改了主意，或者正在忙别的、你一动手就会打扰他，就 wait for=user。"
+hands_off = "用户刚才自己动了鼠标或键盘，动了什么、在哪里，写在做过的步骤里；现在停手了，没有说不要做。多半是跟你一起在做这件事，这很平常，不用提。看新截图再定：从现在的画面接着做，他已经替你做了的不用再做；他改了主意，或者正在忙别的、你一动手就会打扰他，就 wait for=user；要他先别动你才做得下去，就用 reply 写一句短的，像平常说话，例如“还差两步，先别动鼠标”，然后接着做。"
 
 # the user took the mouse and has not asked to go on
 mouse_taken = "用户刚才自己动了鼠标或键盘，还没有叫你接着动手。这一次只能画和写；没有要画的就 wait for=user。"

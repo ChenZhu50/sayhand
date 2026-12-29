@@ -11,7 +11,7 @@ Operate a Windows PC by voice. You say what you want; a model looks at screensho
 </p>
 
 - **It starts before you have finished.** As soon as it has heard enough, it opens the program or begins the search, and corrects itself if the rest of the sentence does not fit.
-- **It does not take your mouse.** It has a pointer of its own and borrows the system pointer only for the moment of a click. Click or press a key and it stops; keep still for a few seconds and it goes on.
+- **It does not take your mouse.** It has a pointer of its own and borrows the system pointer only for the moment of a click. Click or press a key and it stops; once you keep still it looks at the screen again and goes on.
 - **It works with any program.** It only sees screenshots and only sends mouse and keyboard input. No browser extension, no accessibility API.
 - **No window in your way.** There is only a small ball at the top of the screen. While it works, the name of the task and a stop button appear beside it.
 
@@ -54,7 +54,6 @@ Most of the time there is only the ball at the top of the screen. (These picture
 | <img src="docs/images/ball-listening.png" width="170" alt="Listening"> | "Listening" |
 | <img src="docs/images/ball-working.png" width="170" alt="Working"> | "Working", or the name of the task if it has one. Click the square to stop |
 | <img src="docs/images/ball-confirm.png" width="283" alt="Empty the recycle bin? Cancel, confirm"> | It needs your decision, here about emptying the recycle bin. Click a button, or say "confirm" or "no" |
-| <img src="docs/images/ball-done.png" width="170" alt="Done"> | "Done" |
 
 | To | Do this |
 |---|---|
@@ -62,7 +61,7 @@ Most of the time there is only the ball at the top of the screen. (These picture
 | Type | Click the ball at the top of the screen |
 | Stop | Press `Esc` twice, click the stop button, or say "stop" (while holding the key, if you talk that way) |
 | Pause, resume | `Ctrl+Alt+Shift+F9` |
-| Take over | Just click or type. About 3 seconds after you stop, it looks at the screen again and decides whether to go on |
+| Take over | Just click or type, and it stops for the moment. Once you keep still, it looks at the screen again and decides whether to go on or to wait |
 | Confirm sending, deleting, paying | Say "confirm" or "no", or use the buttons beside the ball |
 | Make it remember something | Say it, for example "talk less from now on", or write it under Preferences in the settings |
 | Open the settings | Right-click the ball or the taskbar icon |

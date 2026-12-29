@@ -196,9 +196,8 @@ impl State {
             return Look::words(t("语音未连接", "Voice is offline"), Right::Mend(t("连接", "Connect").into()), Pose::Off);
         }
         if let Some(b) = f.bar.as_ref().filter(|b| b.stop || !f.live) {
-            let pose = if f.hears { Pose::Hear } else if f.paused { Pose::Off } else if b.moves { Pose::Think } else { Pose::Rest };
-            let look = Look::words(short(&b.text), if b.stop || f.mic { Right::Stop } else { Right::Nothing }, pose);
-            return Look { note: if f.paused && f.named { t("刚才被你打断了，先别动键盘鼠标。", "You interrupted this. Leave the mouse and keyboard for a moment.").into() } else { String::new() }, ..look };
+            let pose = if f.hears { Pose::Hear } else if b.moves { Pose::Think } else { Pose::Rest };
+            return Look::words(short(&b.text), if b.stop || f.mic { Right::Stop } else { Right::Nothing }, pose);
         }
         if let Some((text, _)) = self.hint.as_ref().filter(|h| now.saturating_duration_since(h.1) < HINT_STAYS) {
             return Look::words(text, Right::Nothing, Pose::Rest);
@@ -1488,8 +1487,8 @@ mod tests {
         assert_eq!(look(Face::default()), Look::ball(Pose::Off), "and it is grey while that is paused");
         let l = look(Face { bar: bar("执行中", true, true), ..live.clone() });
         assert_eq!((l.text.as_str(), &l.right, l.pose), ("执行中", &Right::Stop, Pose::Think));
-        let l = look(Face { bar: bar("比较显卡价格", true, false), paused: true, named: true, ..live.clone() });
-        assert!(l.text == "比较显卡价格" && l.pose == Pose::Off && !l.note.is_empty(), "interrupted, the task stays");
+        let l = look(Face { bar: bar("比较显卡价格", true, false), ..live.clone() });
+        assert!(l.text == "比较显卡价格" && l.pose == Pose::Rest && l.note.is_empty(), "while the user does something themselves the task stays, and nobody complains");
         assert_eq!(look(Face { bar: bar("正在转写", false, true), up: true, open: true, ..Default::default() }).text, "识别中");
         let l = look(Face { question: Some("发送给王明？".into()), bar: bar("执行中", true, false), ..live.clone() });
         assert_eq!((l.text.as_str(), l.right), ("发送给王明？", Right::Answer));
@@ -1499,7 +1498,7 @@ mod tests {
     #[test]
     fn notes_go_away_by_themselves_and_the_end_of_a_task_says_nothing() {
         let now = Instant::now();
-        let work = |face: Face| Face { bar: bar("整理照片", true, true), named: true, ..face };
+        let work = |face: Face| Face { bar: bar("整理照片", true, true), ..face };
         for (face, after) in [(Face { open: true, up: true, ..Default::default() }, Look::ball(Pose::Rest)), (Face { live: true, open: true, up: true, mic: true, ..Default::default() }, Look::words("聆听中", Right::Stop, Pose::Rest))] {
             let mut s = state(work(face.clone()));
             s.told(Front::Face(face));
@@ -1642,8 +1641,8 @@ mod tests {
                 ("hears", Face { hears: true, ..live.clone() }),
                 ("writes", Face { bar: bar("正在转写", false, true), ..held.clone() }),
                 ("works", Face { bar: bar("执行中", true, true), ..live.clone() }),
-                ("task", Face { bar: bar("查找决策模型排行榜", true, true), named: true, ..live.clone() }),
-                ("interrupted", Face { bar: bar("查找决策模型排行榜", true, false), named: true, paused: true, ..live.clone() }),
+                ("task", Face { bar: bar("查找决策模型排行榜", true, true), ..live.clone() }),
+                ("taken over", Face { bar: bar("查找决策模型排行榜", true, false), ..live.clone() }),
                 ("waits", Face { bar: bar("等待用户操作", true, false), ..live.clone() }),
                 ("asks", Face { question: Some("清空回收站？".into()), ..live.clone() }),
                 ("asks at length", Face { question: Some("把这封有三个附件的邮件发送给王明、李雷和韩梅梅，并抄送给整个部门".into()), ..live.clone() }),
