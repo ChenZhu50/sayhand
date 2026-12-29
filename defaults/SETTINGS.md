@@ -38,7 +38,8 @@ If something is broken: "Restore defaults" in the settings window. The files as 
 | Lines are broken when it draws | raise `[mouse] stroke_ms` |
 | The pointer should move a little faster or slower | `[mouse] fast_ms` or `slow_ms` |
 | Letters are lost or mixed up when it types | raise `[keyboard] letter_ms` |
-| It keeps missing small icons | `[provider.deepseek] second_look_times = 3`, which costs a little more |
+| It often clicks beside things | Turn on "Precise clicking" in the settings window; each click takes about 1 s longer |
+| It only misses small icons | `[provider.deepseek] second_look_times = 3`, which costs a little more |
 | Stay ready longer after a task | raise `[session] stand_by_s` |
 | It cannot connect without a proxy | `[app] proxy` |
 
@@ -87,6 +88,7 @@ DeepSeek and your own services:
 - `twice` (fast true, normal false): send every request with a screenshot twice at the same time and take the quicker answer, at about twice the cost.
 - `second_look` (true): look at an enlarged picture before clicking something narrow, such as an icon; about 1 s more.
 - `second_look_times` (1): ask that question so many times at once, 1 to 5. With more than one, the first answer counts that agrees with the first look or with another one, so one that is off does no harm; this look costs that many times as much. Without effect if `second_look = false`.
+- `precise` (false): "Precise clicking" in the settings window. With true, the spot is checked on an enlarged picture of the screen as it is at that moment, before every press of a mouse button: click, double click, right click and the start of a drag. If it is a little off, the pointer moves there first; if the thing is not there, nothing is pressed and the model looks again. Each press usually takes about 1 s longer and costs a little more. If the request fails, gives no clear answer or takes longer than 3.5 s, the original spot is pressed. While it is on, `second_look` has no effect; `second_look_times` still counts. Turn it on if clicks often miss.
 - `red_cross` (true): when a click changed nothing, or aimed at something small, the next screenshot for the model has a small red cross where the click went, so that it can correct itself. Only that picture has it; nothing is drawn on the screen, and it costs nothing. false: no cross, and it is harder for the model to know how far off it was.
 
 DeepSeek only:

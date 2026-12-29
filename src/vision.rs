@@ -4,6 +4,7 @@ use crate::afterwards::{Over, note, writer};
 use crate::action::{ACT, Action, Fields, WATCH, aside, draws, ends_the_answer, fields, how_to_write, is_step, quick_tools, second_look_tools, steps, tools, wish_tools};
 use crate::auth::Auth;
 use crate::config::{Api, Provider};
+use crate::executor::{Closer, Seen};
 use crate::fast::{Fast, is_fast};
 use crate::frame::{FULL, Frame};
 use crate::ledger::{Hold, token_cost};
@@ -67,7 +68,8 @@ pub struct Target {
 impl Target {
     fn of(name: &str, f: &Fields) -> Option<Self> {
         let what = f.closed.get("target").and_then(Value::as_str).map(str::trim).filter(|w| !w.is_empty())?;
-        let presses = ["click", "double_click", "right_click"].contains(&name);
+        // the last two only have it when every press is checked
+        let presses = ["click", "double_click", "right_click", "drag", "hold"].contains(&name);
         presses.then(|| Self { what: what.into(), gone: false, small: f.closed.get("small").and_then(Value::as_bool).unwrap_or(false) })
     }
 }
@@ -786,7 +788,37 @@ impl Vision {
 
     /// The same step, but at the place where a second look finds its target.
     async fn look_twice(self, whole: Whole, frame: Arc<Frame>, action: Action, call: String, mut target: Target, holds: Vec<Hold>, looked: Looked) -> ModelEv {
-        let (t0, at) = (Instant::now(), action.point().unwrap_or_default());
+        let at = action.point().unwrap_or_default();
+        let (seen, entry) = self.look(whole, frame, at, &target.what, holds).await;
+        looked.lock().unwrap().push(entry);
+        target.gone = seen == Seen::NotThere;
+        let to = if let Seen::At(to) = seen { to } else { at };
+        ModelEv::Call { action: action.with_points(|_| to), call, target: Some(target) }
+    }
+
+    /// For the executor, which looks at a place just before it presses it.
+    pub fn closer(self: &Arc<Self>, view: Arc<crate::displays::View>, ledger: crate::ledger::Ledger, log: crate::log::Log) -> Closer {
+        let (me, tasks) = (self.clone(), tokio::runtime::Handle::current());
+        Box::new(move |frame, at, what| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (size, from) = ((frame.w, frame.h), (frame.x, frame.y));
+            let whole = Whole { screen: size, sent: size, scale: view.scale(frame.display) as f64, limit: me.limit() };
+            let holds = (0..me.provider.second_look_times).filter_map(|_| ledger.hold(&me.provider.model, "", 0)).collect();
+            let (me, log) = (me.clone(), log.clone());
+            tasks.spawn(async move {
+                let (seen, mut entry) = me.look(whole, frame, (at.0 - from.0, at.1 - from.1), &what, holds).await;
+                entry["on"] = log.private(&what);
+                log.ev("looked_before_pressing", entry);
+                // nobody waits for it any more if the user has said stop
+                let _ = tx.send(if let Seen::At(p) = seen { Seen::At((p.0 + from.0, p.1 + from.1)) } else { seen });
+            });
+            rx
+        })
+    }
+
+    /// Where a second look finds it, and what the log should know about that. `at`: where it is supposed to be.
+    async fn look(&self, whole: Whole, frame: Arc<Frame>, at: (i32, i32), what: &str, holds: Vec<Hold>) -> (Seen, Value) {
+        let t0 = Instant::now();
         let (near, quality) = (whole.near(at), self.quality);
         // what each answer says, and what went wrong
         let (mut votes, mut trouble) = (SecondLook::new(at), vec![]);
@@ -799,7 +831,7 @@ impl Vision {
                     return false;
                 }
             };
-            let mut all: FuturesUnordered<_> = holds.into_iter().map(|h| self.find(&picture, near.size, &target.what, h)).collect();
+            let mut all: FuturesUnordered<_> = holds.into_iter().map(|h| self.find(&picture, near.size, what, h)).collect();
             while let Some(r) = all.next().await {
                 let found = match r {
                     Ok(p) => p.map(|p| whole.on_whole(&near, p)),
@@ -821,10 +853,13 @@ impl Vision {
         if votes.missed > 0 {
             entry["not_here"] = json!(votes.missed);
         }
-        // who did not answer has not said so
-        target.gone = over && votes.missed > votes.said.len() + failed;
-        looked.lock().unwrap().push(entry);
-        ModelEv::Call { action: action.with_points(|_| to), call, target: Some(target) }
+        let seen = match () {
+            // who did not answer has not said so
+            _ if over && votes.missed > votes.said.len() + failed => Seen::NotThere,
+            _ if votes.said.is_empty() => Seen::Unclear,
+            _ => Seen::At(to),
+        };
+        (seen, entry)
     }
 
     async fn run(&self, a: Ask, hold: Hold, size: &mut (u32, u32), on: &mut impl FnMut((u32, u32), ModelEv)) -> Result<()> {
@@ -859,7 +894,8 @@ impl Vision {
         let encoded_in = frame.as_ref().filter(|_| self.places() == Places::Thousandths).map_or(whole, |f| crops::kept(f.w, f.h, 1.0));
         // what a service of the user's own takes for a question nobody knows, so there it is up to the model to say what is small
         let (times, rows) = (self.provider.second_look_times, self.provider.api == Api::DeepSeek);
-        let twice = frame.clone().filter(|_| self.provider.second_look).map(|f| (Whole { screen: (f.w, f.h), sent: whole, scale: a.scale, limit: self.limit() }, f));
+        // with a look before every press this one would be the second for the same thing
+        let twice = frame.clone().filter(|_| self.provider.second_look && !self.provider.precise).map(|f| (Whole { screen: (f.w, f.h), sent: whole, scale: a.scale, limit: self.limit() }, f));
         let see = tokio::task::spawn_blocking(move || {
             let mut see = Pictures { back: back.iter().map(|(id, jpeg)| (*id, url(jpeg))).collect(), ..Pictures::default() };
             if let Some(f) = frame {

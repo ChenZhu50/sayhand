@@ -279,6 +279,17 @@ impl Action {
         matches!(self, Self::Click { .. } | Self::DoubleClick { .. } | Self::RightClick { .. } | Self::Drag { .. })
     }
 
+    /// Presses a mouse button where the pointer is, and keeps it down.
+    pub fn grabs(&self) -> bool {
+        matches!(self, Self::Hold { keys } if keys.trim().starts_with("mouse_"))
+    }
+
+    /// The same, but at another place. Where something is dragged to stays.
+    pub fn moved_to(self, p: (i32, i32)) -> Self {
+        let was = self.point();
+        if let Self::Drag { to, .. } = self { Self::Drag { x: p.0, y: p.1, to } } else { self.with_points(|q| if Some(q) == was { p } else { q }) }
+    }
+
     /// Done with mouse or keyboard, or time that has to go by before the next step or the next picture.
     pub fn by_hand(&self) -> bool {
         self.point().is_some()
@@ -574,6 +585,9 @@ pub fn tools(p: &Prompts, case: Case) -> Value {
     let mut steps: Vec<Value> = STEPS.iter().filter(|&&name| name != WATCH || case.film).map(|&name| {
         let fields = match name {
             "scroll" => json!({"x": int, "y": int, "direction": {"type": "string", "enum": ["up", "down"]}, "notches": int}),
+            // what is looked at before every press has to have a name
+            "drag" if case.precise => json!({"target": {"type": ["string", "null"], "description": p.tool("grabbed")}, "x": int, "y": int, "to_x": int, "to_y": int}),
+            "hold" if case.precise => json!({"keys": string, "target": {"type": ["string", "null"], "description": p.tool("grabbed")}}),
             "drag" | WATCH => json!({"x": int, "y": int, "to_x": int, "to_y": int}),
             "type_text" | "take_note" => json!({"text": string}),
             "hotkey" | "hold" => json!({"keys": string}),
@@ -926,6 +940,11 @@ mod tests {
         assert!((0..3).all(|i| needs(true, i) == json!(["do", "target", "small", "x", "y"]) && needs(false, i) == json!(["do", "target", "x", "y"])));
         assert_eq!(needs(true, 3), json!(["do", "x", "y"]));
         described(&tools(d, Case { parts: true, twice: true, ..case(true) }));
+        // what is looked at before every press needs a name, also where something is dragged from; otherwise nobody is asked for it
+        let precise = |on, i: usize| tools(d, Case { parts: true, precise: on, ..case(false) })[0]["parameters"]["properties"]["steps"]["items"]["anyOf"][i]["required"].clone();
+        assert_eq!([precise(true, 4), precise(true, 5)], [json!(["do", "target", "x", "y", "to_x", "to_y"]), json!(["do", "keys", "target"])]);
+        assert_eq!([precise(false, 4), precise(false, 5)], [json!(["do", "x", "y", "to_x", "to_y"]), json!(["do", "keys"])]);
+        described(&tools(d, Case { parts: true, precise: true, ..case(true) }));
         let p = d;
         assert!(second_look_tools(p).as_array().unwrap().iter().all(|t| t["strict"] == true && !t["description"].as_str().unwrap().is_empty()));
         // the part that takes longest comes last

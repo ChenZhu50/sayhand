@@ -2267,18 +2267,9 @@ async fn pretend_openai(script: Script) -> (String, mpsc::UnboundedReceiver<Valu
     (url, rx)
 }
 
-/// The whole way but for the microphone: real executor on the pretend desktop, and answers that come over the wire the way OpenAI sends
-/// them, as slowly as measured: 850 ms for the first step, and about 13 tokens of 5 ms each for every further one.
-/// Returns the seconds from the first question to the end, and how many questions it took.
-async fn keypad(name: &str, per_answer: usize, session: bool) -> (f64, usize) {
-    keypad_with(name, per_answer, session, None).await
-}
-
-/// `last`: what the model writes after the steps of each answer.
-async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<(&'static str, Value)>) -> (f64, usize) {
-    const AT: [(i32, i32); 6] = [(740, 435), (970, 435), (1200, 435), (740, 575), (970, 575), (1200, 575)];
+/// The real hand on a pretend desktop with a keypad.
+fn with_a_hand(r: &mut Rig, closer: Option<crate::executor::Closer>) -> Arc<Sim> {
     let ms = Duration::from_millis;
-    let mut r = rig(name);
     let sim = Sim::load(std::path::Path::new("testdata/sim/keypad.json"), None, r.a.store.clone(), r.a.log.clone()).unwrap();
     r.a.opts.sim = Some(sim.clone());
     let jobs = std::mem::replace(&mut r.jobs, channel().1);
@@ -2310,9 +2301,27 @@ async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<
         search: false,
         eager: None,
         short: false,
+        closer,
+        look: None,
     };
     let tx = r.a.tx.clone();
     std::thread::spawn(move || executor.run(jobs, move |o| drop(tx.send(Ev::Executed(o)))));
+    sim
+}
+
+/// The whole way but for the microphone: real executor on the pretend desktop, and answers that come over the wire the way OpenAI sends
+/// them, as slowly as measured: 850 ms for the first step, and about 13 tokens of 5 ms each for every further one.
+/// Returns the seconds from the first question to the end, and how many questions it took.
+async fn keypad(name: &str, per_answer: usize, session: bool) -> (f64, usize) {
+    keypad_with(name, per_answer, session, None).await
+}
+
+/// `last`: what the model writes after the steps of each answer.
+async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<(&'static str, Value)>) -> (f64, usize) {
+    const AT: [(i32, i32); 6] = [(740, 435), (970, 435), (1200, 435), (740, 575), (970, 575), (1200, 575)];
+    let ms = Duration::from_millis;
+    let mut r = rig(name);
+    let sim = with_a_hand(&mut r, None);
     // the places are measured on a sharp picture
     let k = |v: i32| if session { (v * 600 + 540) / 1080 } else { v };
     let press = |(x, y): (i32, i32)| ("click", json!({"x": k(x), "y": k(y)}));

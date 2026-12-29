@@ -288,6 +288,8 @@ fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
         // the others are asked in another way
         (SPEED_DEEPSEEK, "fast" | "normal") => line(&format!("provider.{}", used_as(cfg, Api::DeepSeek)), "speed", value),
         (SPEED_CUSTOM, "fast" | "normal") => line(&format!("provider.{}", used_as(cfg, Api::Custom)), "speed", value),
+        (PRECISE_DEEPSEEK, "on" | "off") => vec![(format!("provider.{}", used_as(cfg, Api::DeepSeek)), "precise", (value == "on").to_string())],
+        (PRECISE_CUSTOM, "on" | "off") => vec![(format!("provider.{}", used_as(cfg, Api::Custom)), "precise", (value == "on").to_string())],
         ("pointer", "fast" | "slow") => line("mouse", "speed", value),
         ("lang", "zh" | "en") => line("app", "language", value),
         ("mic", _) => line("audio", "microphone", value),
@@ -319,6 +321,9 @@ fn try_fast_again(cfg: &Config) {
 /// Their switches for the speed; the one of GPT is only called "speed".
 const SPEED_DEEPSEEK: &str = "speed-deepseek";
 const SPEED_CUSTOM: &str = "speed-custom";
+/// And those for a look at every place before it is pressed. GPT has none.
+const PRECISE_DEEPSEEK: &str = "precise-deepseek";
+const PRECISE_CUSTOM: &str = "precise-custom";
 
 /// The provider that is meant by "GPT", "DeepSeek" or the user's own services: one the user has named counts while it is in use.
 fn used_as(cfg: &Config, api: Api) -> &str {
@@ -391,11 +396,14 @@ impl Accounts {
         let mut speed = gives("speed", "speed", if is_fast(&tier) && why.is_none() { "fast" } else { "normal" }, [["normal", "normal"], ["fast", "quick"]]);
         speed["why"] = why.unwrap_or("").into();
         let other = |id: &str, api: Api| gives(id, "speed", if cfg.pace_of(used_as(&cfg, api), api) == Pace::Fast { "fast" } else { "normal" }, [["normal", "normal"], ["fast", "quick"]]);
+        let precise = |id: &str, api: Api| gives(id, "precise", if cfg.precise(used_as(&cfg, api), api) { "on" } else { "off" }, [["off", "off"], ["on", "on"]]);
         let rows = [
             speed,
             gives("pointer", "pointer", if cfg.mouse.speed == Speed::Slow { "slow" } else { "fast" }, [["slow", "slow"], ["fast", "fast"]]),
             other(SPEED_DEEPSEEK, Api::DeepSeek),
             other(SPEED_CUSTOM, Api::Custom),
+            precise(PRECISE_DEEPSEEK, Api::DeepSeek),
+            precise(PRECISE_CUSTOM, Api::Custom),
         ];
         let key = |name: &str| cfg.named(name).ok().and_then(|p| cfg.key(&p.key_env).ok()).map(|k| json!({"tail": k.tail()}));
         let service = |s: &Service| {
@@ -710,6 +718,18 @@ mod tests {
         assert_eq!(speeds(&a), ["speed-deepseek speed normal", "speed-custom speed fast"]);
         assert_eq!((a.config().named(DEEPSEEK).unwrap().pace, speed(&a).0.as_str()), (Pace::Normal, "fast"), "and that of GPT stays");
         assert!(a.set("speed-custom", "slow").is_err());
+        // a look before every press: off until somebody wants it, each for itself, and GPT has none
+        let precise = |a: &Accounts| {
+            let s = a.state(&[]);
+            [4, 5].map(|i| format!("{} {} {}", s["rows"][i]["id"].as_str().unwrap(), s["rows"][i]["name"].as_str().unwrap(), s["rows"][i]["value"].as_str().unwrap()))
+        };
+        assert_eq!(precise(&a), ["precise-deepseek precise off", "precise-custom precise off"]);
+        a.set("precise-deepseek", "on").unwrap();
+        assert_eq!(precise(&a), ["precise-deepseek precise on", "precise-custom precise off"]);
+        a.set("precise-custom", "on").unwrap();
+        a.set("precise-deepseek", "off").unwrap();
+        assert_eq!(precise(&a), ["precise-deepseek precise off", "precise-custom precise on"]);
+        assert!(!a.config().provider.precise && a.set("precise-custom", "maybe").is_err() && a.set("precise", "on").is_err());
         a.set("mic", "realtek").unwrap();
         a.set("mode", "open").unwrap();
         // a service of one's own shows where it is, and whether there is a key for it, but not the key
@@ -717,6 +737,7 @@ mod tests {
         a.write([listed(&own), put_on(Side::Work, Some(Who::Custom), "mine")].concat()).unwrap();
         let s = a.state(&mics);
         assert_eq!((&s["work"], &s["talk"]["mode"], &s["talk"]["mic"]), (&json!("custom"), &json!("open"), &json!(mics[0])));
+        assert!(a.config().provider.precise && precise(&a)[1] == "precise-custom precise on");
         assert!(a.config().provider.pace == Pace::Fast && speeds(&a)[1] == "speed-custom speed fast", "chosen before there was one");
         let shown = json!([{"id": "mine", "name": own.name, "url": own.url, "host": "api.example.com:8443", "key": false, "tail": "", "work": "m", "hear": ""}]);
         assert_eq!((&s["services"], &s["service"]), (&shown, &json!({"work": "mine", "hear": ""})));
@@ -725,6 +746,7 @@ mod tests {
         a.set("lang", "en").unwrap();
         a.set("pointer", "slow").unwrap();
         a.reset().unwrap();
+        assert_eq!(precise(&a), ["precise-deepseek precise off", "precise-custom precise off"]);
         let s = a.state(&mics);
         assert_eq!((&s["work"], &s["services"], &s["lang"], &s["talk"]["mode"], &s["talk"]["mic"], &s["rows"][1]["value"]), (&json!("custom"), &shown, &json!("en"), &json!("key"), &json!(""), &json!("fast")));
         assert!(a.set("nothing", "x").is_err());

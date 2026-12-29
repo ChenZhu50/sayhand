@@ -81,7 +81,7 @@ To change them:
 
 | Address and key | With several providers |
 |:---:|:---:|
-| <img src="docs/images/own-en.png" width="200" alt="Add a provider: address, API key, model, name, and Test below"> | <img src="docs/images/services-en.png" width="200" alt="Custom: two example providers, each with Edit, and below them Add and Response speed"> |
+| <img src="docs/images/own-en.png" width="200" alt="Add a provider: address, API key, model, name, and Test below"> | <img src="docs/images/services-en.png" width="200" alt="Custom: two example providers, each with Edit, and below them Add, Response speed and Precise clicking"> |
 
 To add another provider, click "Add". Click any of them in the list to change to it; the key does not have to be entered again. "Edit" beside it changes or deletes it.
 
@@ -122,6 +122,8 @@ There are two speeds in the settings:
 - **Response speed**, under "Action model": how quickly the model answers. "Fast" is quicker and uses more of your plan, money or tokens. If your GPT account has no fast mode, "Normal" is used instead and the settings say so.
 - **Pointer speed:** how fast the pointer moves.
 
+With DeepSeek or your own API there is also a switch called **Precise clicking** under "Action model", off by default. Turn it on if clicks often miss: the spot is enlarged and checked before every click, which usually takes about 1 second more each time, and 3.5 seconds at most when the provider is slow.
+
 The settings window has only what is needed most. Everything else is in `settings.toml`, and the [settings guide](defaults/SETTINGS.md) explains each entry. If you would rather not edit it yourself, press "Let your AI change it" in the settings window, give the copied text to an AI that can edit files on your PC, and say what you want.
 
 ## How it works, in short
@@ -135,7 +137,7 @@ The program only takes screenshots and only sends mouse and keyboard input. One 
 - **During a task, everything you say goes to the model doing it.** Only when idle is it first decided whether you are talking to the assistant. [listener.rs](src/listener.rs), [open_mic.rs](src/open_mic.rs)
 - **It can look back at what was there only for a moment.** The squares of the screen that changed are kept in memory for up to 20 seconds and are used only when the model asks. [replay.rs](src/replay.rs)
 - **Drawings follow the content.** When the page scrolls, the lines and boxes move with it. [track.rs](src/track.rs)
-- **DeepSeek looks twice at narrow targets.** The area is enlarged and checked again before the click. [crops.rs](src/crops.rs)
+- **DeepSeek and your own API look twice at narrow targets.** The area is enlarged and checked again before the click. With "Precise clicking" on, this happens before every click. [crops.rs](src/crops.rs)
 
 ## Speed and cost
 
@@ -179,7 +181,7 @@ This project has no server and collects no data. Data goes from your PC directly
 What stays on your PC:
 
 - **Custom instructions and history** are in `%USERPROFILE%\.sayhand`. Custom instructions are what you want it to do from now on and what you told it to remember. The history is one sentence about each task, written by the model when the task is over; trifles are left out, and so are your own words, screenshots and typed text. It is deleted after 7 days, and the model reads it only when you ask about earlier work. Until that sentence is written (you may be offline just then), what it is written from lies in the same folder, and it is deleted afterwards. What looks like a password, key or card number is left out; this works by patterns and cannot catch everything.
-- **Logs** record only the length of speech and typed text by default, not the content. Screenshots are not written to disk.
+- **Logs** record only the length of speech and typed text by default, not the content. If the program crashes, the time, the version, the place in the code and the reason are noted as well, again without any of that content. Screenshots are not written to disk.
 - **Keys and sign-ins** are encrypted for your Windows account with DPAPI and are never written to `settings.toml` or the logs.
 
 ## Known limits
@@ -187,7 +189,7 @@ What stays on your PC:
 - It hears only the microphone, not the sound your PC plays.
 - **With "Custom", only the addresses of OpenAI and DeepSeek have really been connected.** Qwen (Alibaba Cloud), Doubao, Kimi, Zhipu, Gemini, Claude, OpenRouter, SiliconFlow, Ollama and others have not: the support for them follows their public documentation and has been tested only with stand-ins. Go by what "Test" says.
 - Noticing that an account has no fast mode has been tested only with stand-ins, too.
-- DeepSeek still sometimes clicks beside small targets and is clearly weaker than GPT at long tasks.
+- DeepSeek still sometimes clicks beside small targets and is clearly weaker than GPT at long tasks. If it often misses, turn on "Precise clicking".
 - The look before a click covers only the area around the target. It cannot rule out wrong clicks.
 - With "Just talk", what other people say is sometimes taken for a command.
 - Looking back suits small messages on a still screen. If the background keeps moving, such as a live wallpaper, a window that has just closed may be found only in part or not at all, and the model may be told wrongly that nothing appeared. In very large windows, small text may be unreadable.

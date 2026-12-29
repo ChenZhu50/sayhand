@@ -8,7 +8,7 @@ use crate::vision::{Ask, Target as Pressed, Vision, Link, ModelEv, Place as From
 use crate::frame::{FULL, Frame, FrameStore, Rect, Settle};
 use crate::displays::{self, View};
 use crate::input_hook::{GuardEv, Touch};
-use crate::executor::{ANY_WINDOW, Basis, Job, Kind, Next, OUT_OF_REACH, Outcome, TARGET_CHANGED};
+use crate::executor::{ANY_WINDOW, Basis, Job, Kind, NOT_SEEN, Next, OUT_OF_REACH, Outcome, TARGET_CHANGED};
 use crate::annotate::{self, Cmd, Effect, How, Ink, Look, P, Place, Seen, Shape, Stay};
 use crate::ledger::{Hold, Ledger};
 use crate::level_meter::{Hint, Monitor, db};
@@ -174,6 +174,10 @@ const UNREAD_SHOWN: usize = 300;
 const NOT_THERE: &str = "not carried out: enlarged, that place does not show";
 /// If it wants to press the same place all the same, it may. So near is the same.
 const SAME_PLACE: i32 = 12;
+/// Every press is to be checked, and this one does not say what is there. So often in a row it is sent back for that: whoever has left it
+/// out once goes on doing so, but learns it again when told.
+const UNNAMED: &str = "not carried out: just before it is pressed the place is looked at enlarged, and for that its \"target\" is needed";
+const UNNAMED_MOST: usize = 2;
 /// And after so many in a row nobody stands in its way any more.
 const NOT_THERE_MOST: usize = 2;
 /// The ways in which the user stops a task.
@@ -397,6 +401,8 @@ struct Task {
     sent_back: bool,
     /// Where it wanted to press something that a second look did not find there, since the last press.
     not_there: Vec<(i32, i32)>,
+    /// How many presses were sent back because nobody knew what they were for.
+    unnamed: usize,
     /// The newest words are a whole sentence: they were typed, or the key was let go after them.
     whole: bool,
     /// Somebody goes on speaking, or more is on its way.
@@ -466,6 +472,7 @@ impl Task {
             again: None,
             sent_back: false,
             not_there: vec![],
+            unnamed: 0,
             whole,
             open: false,
             begun: None,
@@ -2493,7 +2500,7 @@ impl Agent {
             let first = |what: &str| all.iter().any(|a| a.1.starts_with(what));
             let left = match () {
                 _ if first(UNREAD) => "not carried out: it came after what could not be read",
-                _ if first(BESIDE) || first(NOT_THERE) => "not carried out: it came after what could not be done",
+                _ if first(BESIDE) || first(NOT_THERE) || first(UNNAMED) => "not carried out: it came after what could not be done",
                 _ => "not carried out: something else came first",
             };
             let text = match (all.as_slice(), asked) {
@@ -2866,6 +2873,16 @@ impl Agent {
                 say!("→ 放大后没找到要点的目标，已退回模型重新看");
                 self.send_back(id, &action.name(), format!("{NOT_THERE} “{}”. Find it on the new screenshot and press it where it is; if you are certain that it is this place, press it again", clip(&t.what, WHAT)), call);
             }
+            // a service of the user's own need not keep to what is asked for
+            ModelEv::Call { action: action @ (Action::Click { .. } | Action::DoubleClick { .. } | Action::RightClick { .. }), call, target: None }
+                if self.cfg.provider.precise && !only_marks && !f.quick && self.task.unnamed < UNNAMED_MOST && self.acting.as_ref().is_none_or(|a| a.flight == id && !a.closed) =>
+            {
+                (f.got, f.won, f.misread) = (true, true, true);
+                self.task.unnamed += 1;
+                self.log.ev("unnamed", json!({"id": id, "ms": ms, "action": action.name()}));
+                say!("→ 没写明要点的是什么，已退回模型重写");
+                self.send_back(id, &action.name(), format!("{UNNAMED} — {}", self.vision.how_to_write(&action.name())), call);
+            }
             ModelEv::Coming => f.alive = Instant::now(),
             ModelEv::Alive => {}
             ModelEv::Thought(t) => f.thoughts += &t,
@@ -2887,6 +2904,9 @@ impl Agent {
             }
             ModelEv::Call { action, call, target } => {
                 f.got = true;
+                if target.is_some() {
+                    self.task.unnamed = 0;
+                }
                 let shown = if action.private() { self.log.private_step(&action.describe()) } else { json!(action.describe()) };
                 let newer = !self.task.nothing_new(self.task.since(f.known.heard));
                 // when everybody goes on talking there are always newer words; those that are not for us do not keep a task going
@@ -3745,11 +3765,11 @@ impl Agent {
             f.used = true;
         }
         let (flight, point) = (a.flight, action.point());
-        if action.presses() {
-            self.task.not_there.clear();
-        }
         a.idle = None;
-        let job = Job::Do { gen_: a.generation, step: id, action: action.clone(), basis: a.basis.clone(), follows: row };
+        let goes_down = action.presses() || action.grabs();
+        let sure = point.or_else(|| self.tip.last()).is_some_and(|p| self.task.insists(p));
+        let look = target.as_ref().filter(|_| self.cfg.provider.precise && goes_down && !sure).map(|t| t.what.clone());
+        let job = Job::Do { gen_: a.generation, step: id, action: action.clone(), basis: a.basis.clone(), follows: row, look };
         a.pressed.extend(point);
         self.task.steps.push(Step { flight, point, call, small: target.as_ref().is_some_and(|t| t.small), what: target.map(|t| clip(&t.what, WHAT)), private: action.private(), acts: vec![action.clone()], ..Step::plain(id, &action.describe(), &action.label(), STARTED) });
         self.announce();
@@ -3779,6 +3799,7 @@ impl Agent {
             return;
         }
         let Some(mut a) = self.acting.take_if(|a| a.running == Some(o.step)) else { return };
+        let moved = self.where_it_was(&o);
         let times = self.pressed_here(o.step);
         let by = if self.paused.is_some() { ", because the user took over" } else { "" };
         let Some(st) = self.task.steps.iter_mut().find(|s| s.id == o.step) else { return };
@@ -3795,6 +3816,9 @@ impl Agent {
             Kind::Aborted { typed } => format!("stopped after {typed} characters{by}"),
             Kind::Failed((why, _)) => format!("failed: {why}"),
         };
+        if moved && st.result.starts_with(DONE) {
+            st.result += "; enlarged, it was found a little beside the place you gave, and pressed there";
+        }
         st.unmoved = o.kind == Kind::Done { changed: false } && ["click(", "double_click(", "right_click(", "wait(", "pause("].iter().any(|k| st.text.starts_with(k));
         // that much is known without looking: the taskbar has a place of its own
         let bar = st.what.as_ref().is_some_and(|w| w.contains("任务栏") || w.to_lowercase().contains("taskbar"));
@@ -3817,7 +3841,7 @@ impl Agent {
                 "after_last_word": o.started.map(since), "kept_moving": busy, "hurried": o.hurried, "rested": o.rested, "drifted": o.drifted, "times_here": times,
                 "waited_ms": o.notes.waited.map(|w| w.0.as_millis() as u64), "wait_over": o.notes.waited.map(|w| w.1.name()),
                 "changed_target": o.notes.recolored.map(|r| r.map(told_in_numbers)), "only_color": o.notes.recolored.map(|r| r[0].is_some_and(|r| r.only_color())),
-                "why": match &o.kind { Kind::Stale((_, why)) => Some(*why), _ => None }}),
+                "pressed": o.notes.pressed.map(|p| [p.0, p.1]), "why": match &o.kind { Kind::Stale((_, why)) => Some(*why), _ => None }}),
         );
         if let Some(v) = self.laps.done(o.step, o.started, o.acted) {
             self.log.ev("first_act", v);
@@ -3865,6 +3889,25 @@ impl Agent {
                 self.after_step(if matches!(k, Kind::Stale(_) | Kind::Covered(_)) { "stale" } else { "not done" });
             }
         }
+    }
+
+    /// What a look just before the press has shown about its place. Returns whether that is another one than the model had in mind.
+    fn where_it_was(&mut self, o: &Outcome) -> bool {
+        let Some(st) = self.task.steps.iter_mut().find(|s| s.id == o.step) else { return false };
+        let Some(a) = st.acts.first().filter(|a| a.presses() || a.grabs()) else { return false };
+        let named = st.point.or_else(|| self.tip.last());
+        match (&o.kind, o.notes.pressed) {
+            (Kind::Stale(why), _) if *why == NOT_SEEN => {
+                self.task.not_there.extend(named);
+                return false;
+            }
+            (Kind::Done { .. }, _) => self.task.not_there.clear(),
+            _ => {}
+        }
+        let (Some(was), Some(to)) = (st.point, o.notes.pressed) else { return false };
+        st.acts[0] = a.clone().moved_to(to);
+        st.point = Some(to);
+        (was.0 - to.0).abs().max((was.1 - to.1).abs()) > SAME_PLACE
     }
 
     /// How many times this task has pressed where this step did, itself included, if more than one answer did so.

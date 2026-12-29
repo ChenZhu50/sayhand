@@ -266,7 +266,7 @@ async fn the_log_tells_the_way_from_the_words_to_the_hand() {
     r.reply(id, Action::Click { x: 100, y: 100 });
     assert!(lines(&r, "first_act").is_empty(), "the hand is still on its way");
     let waited = Some((Duration::from_millis(420), crate::frame::Over::Still));
-    hand(&mut r, Kind::Done { changed: true }, crate::executor::Notes { waited, recolored: None });
+    hand(&mut r, Kind::Done { changed: true }, crate::executor::Notes { waited, ..Default::default() });
     let first = lines(&r, "first_act");
     assert!(first.len() == 1 && first[0]["id"] == id && first[0]["questions"] == 2 && first[0]["given_up"] == 1, "{first:?}");
     assert!(["spoke_ms", "words_came_ms", "first_asked_ms", "asked_ms", "decided_ms", "hand_ms", "pressing_ms", "total_ms"].iter().all(|k| first[0][k].is_i64()), "{first:?}");
@@ -288,7 +288,7 @@ async fn the_log_tells_what_became_of_a_press_that_was_held_back() {
         r.reply(id, Action::Click { x: 100, y: 100 });
         assert_eq!(r.presses().len(), 1);
         let lit = crate::frame::Recolored { changed: 0.8, alike: Some(0.97), contrast: (60.0, 55.0), shift: [-20.0, -20.0, -4.0] };
-        hand(&mut r, Kind::Stale(crate::executor::TARGET_CHANGED), crate::executor::Notes { waited: None, recolored: Some([Some(lit), Some(lit)]) });
+        hand(&mut r, Kind::Stale(crate::executor::TARGET_CHANGED), crate::executor::Notes { waited: None, recolored: Some([Some(lit), Some(lit)]), ..Default::default() });
         assert!(r.presses().is_empty(), "nothing is pressed because of it");
         let step = lines(&r, "step").pop().unwrap();
         assert!(step["only_color"] == true && step["changed_target"][0]["alike"] == 0.97, "{step}");

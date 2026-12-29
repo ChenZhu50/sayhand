@@ -214,6 +214,7 @@ lines!(ProviderLines {
     show_press: bool,
     second_look: bool,
     second_look_times: usize,
+    precise: bool,
     red_cross: bool,
     ahead: bool,
     twice: bool,
@@ -259,6 +260,9 @@ pub struct Provider {
     pub second_look: bool,
     /// So many times at once that is asked. With more than one the first answer counts that agrees with the first look or with another one.
     pub second_look_times: usize,
+    /// Every press of a mouse button waits for such a look at the place as it is at that moment, whatever the model says about it, and
+    /// `second_look` is not needed. Never with OpenAI.
+    pub precise: bool,
     /// On the picture for the model a small red cross marks the last press if that may have missed. Never with OpenAI.
     pub red_cross: bool,
     /// Think about the first step while somebody still has to say whether the words are enough to begin with, or were meant for us.
@@ -295,16 +299,16 @@ impl Provider {
         let s = String::from;
         match api {
             Api::OpenAi => Self {
-                name: s(OPENAI), api, auth: AuthMode::ApiKey, model: s("gpt-6.1-terra"), effort: s("none"), think: s("medium"), tier: s("fast"), pace: Pace::Normal, small_height: 600, halves: false, show_press: false, second_look: false, second_look_times: 1, red_cross: false, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 32_000,
+                name: s(OPENAI), api, auth: AuthMode::ApiKey, model: s("gpt-6.1-terra"), effort: s("none"), think: s("medium"), tier: s("fast"), pace: Pace::Normal, small_height: 600, halves: false, show_press: false, second_look: false, second_look_times: 1, precise: false, red_cross: false, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 32_000,
                 url: s(OPENAI_URL), key_env: s("OPENAI_API_KEY"), live: String::new(), transcribe: s(OPENAI), price: Price::default(), loose: Arc::default(), fast: Arc::default(),
             },
             Api::DeepSeek => Self {
-                name: s(DEEPSEEK), api, auth: AuthMode::ApiKey, model: s("deepseek-flash"), effort: s("none"), think: s("high"), tier: String::new(), pace: Pace::Fast, small_height: 0, halves: false, show_press: true, second_look: true, second_look_times: 1, red_cross: true, ahead: true, twice: true, plain_after_ms: 4000, keep_tokens: 48_000,
+                name: s(DEEPSEEK), api, auth: AuthMode::ApiKey, model: s("deepseek-flash"), effort: s("none"), think: s("high"), tier: String::new(), pace: Pace::Fast, small_height: 0, halves: false, show_press: true, second_look: true, second_look_times: 1, precise: false, red_cross: true, ahead: true, twice: true, plain_after_ms: 4000, keep_tokens: 48_000,
                 url: s(DEEPSEEK_URL), key_env: s("DEEPSEEK_API_KEY"), live: String::new(), transcribe: s(DEEPSEEK), price: Price::default(), loose: Arc::default(), fast: Arc::default(),
             },
             // where it is and what it is called has to be entered
             Api::Custom => Self {
-                name: s(CUSTOM), api, auth: AuthMode::ApiKey, model: String::new(), effort: s("none"), think: s("medium"), tier: String::new(), pace: Pace::Normal, small_height: 0, halves: false, show_press: false, second_look: true, second_look_times: 1, red_cross: true, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 24_000,
+                name: s(CUSTOM), api, auth: AuthMode::ApiKey, model: String::new(), effort: s("none"), think: s("medium"), tier: String::new(), pace: Pace::Normal, small_height: 0, halves: false, show_press: false, second_look: true, second_look_times: 1, precise: false, red_cross: true, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 24_000,
                 url: String::new(), key_env: s("SAYHAND_CUSTOM_KEY"), live: String::new(), transcribe: s(OPENAI), price: Price::default(), loose: Arc::default(), fast: Arc::default(),
             },
         }
@@ -582,12 +586,17 @@ impl Config {
         self.hear.always.unwrap_or(!self.provider.live.is_empty())
     }
 
-    /// What is written down about this provider, completed by what the program is delivered with.
     /// The speed that is written down for one of these, or else the usual one, whether it can be used yet or not.
     pub fn pace_of(&self, name: &str, api: Api) -> Pace {
         self.providers.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(name)).and_then(|(_, l)| l.speed).unwrap_or(Provider::of(api).pace)
     }
 
+    /// Whether every press is to be checked with it, in the same way.
+    pub fn precise(&self, name: &str, api: Api) -> bool {
+        self.providers.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(name)).and_then(|(_, l)| l.precise).unwrap_or(Provider::of(api).precise)
+    }
+
+    /// What is written down about this provider, completed by what the program is delivered with.
     pub fn named(&self, name: &str) -> Result<Provider, String> {
         let name = name.trim();
         let found = self.providers.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(name));
@@ -630,6 +639,7 @@ impl Config {
             show_press: l.show_press.unwrap_or(base.show_press),
             second_look: l.second_look.unwrap_or(base.second_look) && api != Api::OpenAi,
             second_look_times: l.second_look_times.unwrap_or(base.second_look_times),
+            precise: l.precise.unwrap_or(base.precise) && api != Api::OpenAi,
             red_cross: l.red_cross.unwrap_or(base.red_cross) && api != Api::OpenAi,
             ahead: l.ahead.unwrap_or(fast) && api == Api::DeepSeek,
             twice: l.twice.unwrap_or(fast) && api != Api::OpenAi,
@@ -1050,6 +1060,10 @@ mod tests {
         let c = read(calm).unwrap();
         assert_eq!((values(&c), of(&c)), (seldom, normal));
         assert!(c.provider.second_look && c.provider.show_press && c.provider.one_by_one(), "what makes it more exact stays");
+        for (name, can) in [(OPENAI, false), (DEEPSEEK, true), (CUSTOM, true)] {
+            let c = read(&format!("[provider.{name}]\nprecise = true")).unwrap();
+            assert!(!Provider::of(Api::named(name).unwrap()).precise && c.named(name).unwrap().precise == can, "{name}");
+        }
         let c = read(&format!("{calm}\ntwice = true\nplain_after_ms = 3000\n[live]\nask_every_ms = 1500")).unwrap();
         assert_eq!((c.provider.twice, c.provider.plain_after_ms, c.live.ask_every_ms, c.model.max_parallel), (true, 3000, 1500, 1), "what is written down wins");
         let c = read("[model]\nprovider = \"deepseek\"\n[provider.deepseek]\ntwice = false").unwrap();

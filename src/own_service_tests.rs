@@ -456,3 +456,66 @@ async fn what_is_not_there_when_enlarged_is_not_pressed() {
     assert_eq!(r.until("the end", |r| r.a.task.finished.is_some()).await, ["click(192, 108)"]);
     assert!(looking(&asked)[1].to_string().contains("it came after what could not be done"), "{}", looking(&asked)[1]);
 }
+
+/// Every press is checked just before it, with the real hand. Returns what was logged and what the service was asked.
+async fn precisely(name: &str, script: Vec<Reply>) -> (Rig, Vec<Value>, Heard) {
+    let mut r = held(name, None);
+    let asked = own(&mut r, Places::Thousandths, script, says("")).await;
+    r.a.cfg.provider.precise = true;
+    let old = r.a.vision.clone();
+    r.a.vision = Arc::new(Vision { provider: r.a.cfg.provider.clone(), case: Case { twice: true, precise: true, ..old.case }, ..(*old).clone() });
+    let closer = r.a.vision.closer(r.a.view.clone(), r.a.ledger.clone(), r.a.log.clone());
+    with_a_hand(&mut r, Some(closer));
+    r.type_in("按 1 和 2");
+    let t0 = Instant::now();
+    while r.a.task.finished.is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "it never came to an end\n{}\n{}", r.log(), r.written());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        while let Ok(e) = r._ev.try_recv() {
+            if matches!(e, Ev::Model(..) | Ev::Weighed(_) | Ev::Executed(_)) {
+                r.a.on(e);
+            }
+        }
+        r.a.on_tick();
+    }
+    let events = r.written().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    (r, events, asked)
+}
+
+fn point(x: i32) -> Reply {
+    calls(&[("point", json!({"x": x, "y": 500}))])
+}
+
+/// One after the other, and each on the screen as it is then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_precise_clicking_every_press_is_looked_at_first() {
+    let row = calls(&[("act", json!({"steps": [{"do": "click", "target": "数字 1", "small": true, "x": 385, "y": 403}, {"do": "click", "target": "数字 2", "small": false, "x": 480, "y": 403}]}))]);
+    let script = vec![row, point(500), point(600), clicks(&[(385, 532)]), on("数字 9", false, 800, 900), calls(&[("not_here", json!({}))]), on("数字 9", false, 801, 900), done()];
+    let (r, events, asked) = precisely("own-precise", script).await;
+    let log = r.written();
+    let steps: Vec<_> = events.iter().filter(|e| e["ev"] == "step").map(|e| (e["pressed"].clone(), e["why"].is_null())).collect();
+    // a tenth of 480 pixels further on; and the last one is not looked at again, for the model insists on it
+    assert_eq!(steps, [(json!([740, 435]), true), (json!([970, 435]), true), (Value::Null, false), (Value::Null, true)], "{log}");
+    let kinds: Vec<_> = questions(&asked).iter().map(|q| if q["tools"].as_array().unwrap().len() > 3 { "whole" } else { "part" }).collect();
+    assert_eq!(kinds, ["whole", "part", "part", "whole", "whole", "part", "whole", "whole"], "what is called small is not looked at twice");
+    let q = looking(&asked);
+    assert!(q[1].to_string().contains("it was found a little beside the place you gave"), "{}", q[1]);
+    assert!(q[2].to_string().contains("the place is looked at enlarged, and for that its") && q[2].to_string().contains("右上角的关闭小叉"), "{}", q[2]);
+    assert!(q[3].to_string().contains("that place does not show what you named"), "{}", q[3]);
+    assert_eq!((r.a.task.trouble, r.a.task.unnamed, r.a.task.not_there.len()), (0, 0, 0));
+}
+
+/// Who leaves out what it presses is told so every time, but not for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_names_nothing_is_told_again_after_it_has_learned_it() {
+    let nameless = || clicks(&[(385, 532)]);
+    let script = vec![nameless(), nameless(), nameless(), on("数字 2", false, 480, 403), point(500), nameless(), on("数字 3", false, 575, 403), point(500), done()];
+    let (r, events, _) = precisely("own-nameless", script).await;
+    let seen: Vec<_> = events.iter().filter_map(|e| match e["ev"].as_str()? {
+        "unnamed" => Some("told"),
+        "looked_before_pressing" => Some("looked"),
+        "step" => Some("pressed"),
+        _ => None,
+    }).collect();
+    assert_eq!(seen, ["told", "told", "pressed", "looked", "pressed", "told", "looked", "pressed"], "{}", r.written());
+}
