@@ -139,7 +139,7 @@ impl Clerk {
             let change = self.vision.wishes(&was, &w.before, &w.words, hold).await;
             let mut out = json!({"ms": t0.elapsed().as_millis() as u64, "again": again, "noticed": w.noticed});
             // the numbers belong to the lines as they were
-            let change = change.and_then(|c| if self.memory.preferences() == was { Ok(memory::changed(&was, &c)) } else { Err("偏好刚被改过".into()) });
+            let change = change.and_then(|c| if self.memory.preferences() == was { Ok(memory::changed(&was, &c)) } else { Err("自定义指令刚被改过".into()) });
             let (text, new, gone) = match change {
                 Ok(c) => c,
                 Err(e) => {
@@ -162,20 +162,20 @@ impl Clerk {
             match failed {
                 Some(e) => {
                     say!("！{e:#}");
-                    tell(l.pick("偏好没有记下", "Preference not saved"));
+                    tell(l.pick("自定义指令没有记下", "Custom instruction not saved"));
                 }
                 None if !new.is_empty() => tell(&format!("{}{}", l.pick("已记住：", "Remembered: "), clip(&new.join("；"), NOTE))),
                 None if !gone.is_empty() => tell(&format!("{}{}", l.pick("已去掉：", "Forgotten: "), clip(&gone.join("；"), NOTE))),
                 // most of what is said is about the task at hand, and nobody has asked for anything else
                 None if !w.noticed => {}
                 None if w.words.contains(HIDDEN) => tell(l.pick("密码和 key 不会记下", "Passwords and keys are not saved")),
-                None => tell(l.pick("偏好没有变化", "Preferences unchanged")),
+                None => tell(l.pick("自定义指令没有变化", "Custom instructions unchanged")),
             }
             return true;
         }
         if w.noticed {
             say!("！{error}");
-            tell(self.lang.pick("偏好没有记下", "Preference not saved"));
+            tell(self.lang.pick("自定义指令没有记下", "Custom instruction not saved"));
             // it is tried again later, but the user has been told; unless they have cleared it meanwhile
             if path.exists() {
                 let _ = self.memory.put_at(path, &Unwritten::Words(Words { noticed: false, ..w }));

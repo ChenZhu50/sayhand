@@ -138,5 +138,6 @@ fn where_the_list_is() {
     assert_eq!(of("wss://dashscope.aliyuncs.com/api-ws/v1/realtime"), ["# https://dashscope.aliyuncs.com/api/v1/models", "https://dashscope.aliyuncs.com/compatible-mode/v1/models"]);
     assert_eq!(of("https://dashscope.aliyuncs.com/compatible-mode/v1"), ["# https://dashscope.aliyuncs.com/api/v1/models", "https://dashscope.aliyuncs.com/compatible-mode/v1/models"]);
     assert_eq!(of("https://api.deepseek.com/anthropic"), ["https://api.deepseek.com/anthropic/v1/models", "https://api.deepseek.com/anthropic/models", "https://api.deepseek.com/v1/models", "https://api.deepseek.com/models"]);
+    assert_eq!(of("https://generativelanguage.googleapis.com/v1beta/openai/"), ["https://generativelanguage.googleapis.com/v1beta/openai/models"]);
     assert_eq!(of("not an address at all"), Vec::<String>::new());
 }

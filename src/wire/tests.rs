@@ -101,7 +101,9 @@ fn an_address_may_be_written_in_many_ways() {
     assert_eq!(of(" https://x.com/api/v3/chat/completions "), ["Chat https://x.com/api/v3/chat/completions"]);
     assert_eq!(of("https://x.com/v1/responses"), ["Responses https://x.com/v1/responses"]);
     assert_eq!(of("https://x.com/anthropic/v1/messages"), ["Messages https://x.com/anthropic/v1/messages"]);
-    assert_eq!(of("https://x.com/v1beta/openai/")[1], "Chat https://x.com/v1beta/openai/chat/completions");
+    // Gemini, as Google writes it, with the stroke at the end
+    let google = "https://generativelanguage.googleapis.com/v1beta/openai";
+    assert_eq!(of(&format!("{google}/")), [format!("Responses {google}/responses"), format!("Chat {google}/chat/completions"), format!("Messages {google}/messages")]);
     for a in ["https://api.anthropic.com", "https://x.com/anthropic"] {
         assert!(of(a)[0].starts_with("Messages ") && of(a)[0].ends_with("/v1/messages"), "{:?}", of(a));
     }

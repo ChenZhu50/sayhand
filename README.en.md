@@ -17,6 +17,8 @@ Operate a Windows PC by voice. You say what you want; a model looks at screensho
 
 Written in Rust. Works with OpenAI (an API key or a ChatGPT plan) and DeepSeek, or with an API of your own.
 
+SayHand is meant to stay light, so it will not gain many extra features; if you want more, you are welcome to fork it and make it your own.
+
 > [!WARNING]
 > A language model operates your PC for real. It can misread the screen and click the wrong thing. Screenshots and what you say are sent to the model provider you choose. Read [Safety](#safety) and [Privacy](#privacy) first.
 
@@ -85,6 +87,8 @@ To add another provider, click "Add". Click any of them in the list to change to
 
 Speech can use your own API as well: enter it the same way under "Speech model"; for a provider that is there already, only choose a model for speech. Only a few providers have really been connected so far, see [Known limits](#known-limits).
 
+For Gemini, enter Google's OpenAI-compatible address, `https://generativelanguage.googleapis.com/v1beta/openai/`. Gemini's own format is not supported. This address has not really been connected yet.
+
 **Requirements:** Windows 10 version 2004 or later, or Windows 11, x64. The settings window needs [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which is part of Windows 11. Developed and tested on Windows 11 only.
 
 ## Everyday use
@@ -106,11 +110,11 @@ Most of the time there is only the ball at the top of the screen. (These picture
 | Pause, resume | `Ctrl+Alt+Shift+F9` |
 | Take over | Just click or type, and it stops for the moment. Once you keep still, it looks at the screen again and decides whether to go on or to wait |
 | Confirm sending, deleting, paying | Say "confirm" or "no", or use the buttons beside the ball |
-| Make it remember something | Say it, for example "talk less from now on", or write it under Preferences in the settings |
+| Make it remember something | Say it, for example "talk less from now on", or write it under "Custom instructions" in the settings |
 | Open the settings | Right-click the ball or the taskbar icon |
 
 <p align="center">
-  <img src="docs/images/settings-en.png" width="300" alt="The settings window: action model, speech model, how to talk, shortcut, microphone, pointer speed, preferences, language">
+  <img src="docs/images/settings-en.png" width="300" alt="The settings window: action model, speech model, how to talk, shortcut, microphone, pointer speed, custom instructions, language">
 </p>
 
 There are two speeds in the settings:
@@ -157,7 +161,7 @@ December 2026, one Windows 11 PC, 2560x1440 display, home connection. Small samp
 
 - The prompt tells the model to ask you before sending, deleting or paying. This relies on the model; it is not a technical barrier.
 - The prompt also says that text on the screen is content, not instructions, but a web page may still mislead it. Do not leave it unattended on pages you do not trust.
-- A web page cannot write into your preferences: the request that changes them gets only what you said and never sees the screen.
+- A web page cannot write into your custom instructions: the request that changes them gets only what you said and never sees the screen.
 - The stop button and pressing `Esc` twice are handled by the program itself, not by the model, and release every key held down.
 - Without administrator rights it cannot operate windows that run as administrator. It can never operate UAC prompts or the lock screen.
 
@@ -165,16 +169,16 @@ December 2026, one Windows 11 PC, 2560x1440 display, home connection. Small samp
 
 This project has no server and collects no data. Data goes from your PC directly to the provider you choose, under your account and that provider's terms:
 
-- **Every step:** a screenshot of one display, the text of the conversation and your preferences. Requests to OpenAI are sent with `store: false`; the provider's own retention rules still apply.
+- **Every step:** a screenshot of one display, the text of the conversation and your custom instructions. Requests to OpenAI are sent with `store: false`; the provider's own retention rules still apply.
 - **Your own API:** all of this goes to the address you entered. A key entered in the window is sent only to the address it was entered with.
-- **After a task:** some more text is sent in the background to write the history and preferences described below, but no screenshots. Preferences are looked for only in what you said. For the history, it sends what you said, the steps that were taken, and what the assistant answered and noted, which may contain text from the screen; of what it typed for you, only the length.
+- **After a task:** some more text is sent in the background to write the history and custom instructions described below, but no screenshots. Custom instructions are looked for only in what you said. For the history, it sends what you said, the steps that were taken, and what the assistant answered and noted, which may contain text from the screen; of what it typed for you, only the length.
 - **Holding a key to talk:** only the sound while you hold it.
 - **Just talking, GPT:** the sound of the microphone for as long as the session is open; with `watch = true`, the screen as well.
 - **Just talking, DeepSeek or your own API:** any sound your PC takes for a voice, whoever is speaking, is sent for transcription. The last seven lines are used as text to decide whether the assistant was meant. When DeepSeek is the action model and the response speed is "Fast", the first sentence after a quiet minute is sent together with a screenshot, before it is known whether it was meant for the assistant; "Normal" or `ahead = false` prevents this.
 
 What stays on your PC:
 
-- **Preferences and history** are in `%USERPROFILE%\.sayhand`. Preferences are what you want it to do from now on and what you told it to remember. The history is one sentence about each task, written by the model when the task is over; trifles are left out, and so are your own words, screenshots and typed text. It is deleted after 7 days, and the model reads it only when you ask about earlier work. Until that sentence is written (you may be offline just then), what it is written from lies in the same folder, and it is deleted afterwards. What looks like a password, key or card number is left out; this works by patterns and cannot catch everything.
+- **Custom instructions and history** are in `%USERPROFILE%\.sayhand`. Custom instructions are what you want it to do from now on and what you told it to remember. The history is one sentence about each task, written by the model when the task is over; trifles are left out, and so are your own words, screenshots and typed text. It is deleted after 7 days, and the model reads it only when you ask about earlier work. Until that sentence is written (you may be offline just then), what it is written from lies in the same folder, and it is deleted afterwards. What looks like a password, key or card number is left out; this works by patterns and cannot catch everything.
 - **Logs** record only the length of speech and typed text by default, not the content. Screenshots are not written to disk.
 - **Keys and sign-ins** are encrypted for your Windows account with DPAPI and are never written to `settings.toml` or the logs.
 
@@ -234,7 +238,7 @@ In this order:
 <details>
 <summary><b>What your own API has to offer</b></summary>
 
-- **Action model:** OpenAI Responses, OpenAI Chat Completions or Anthropic Messages. The model has to be able to see pictures.
+- **Action model:** OpenAI Responses, OpenAI Chat Completions or Anthropic Messages, and no other format. The model has to be able to see pictures.
 - **Speech model:** a transcription endpoint that takes a recording, a chat model that can listen, or the live endpoints of OpenAI and Alibaba Cloud.
 - **You do not choose the format.** "Test" finds it out and keeps it on your PC; it is tried again only when the address or the model changes. A test sends a few real requests and uses a little credit. They contain a picture made by the program and a sentence read aloud by Windows, nothing of your screen.
 - There can be any number of providers, each with its own key. How they are written down is explained in the [settings guide](defaults/SETTINGS.md).

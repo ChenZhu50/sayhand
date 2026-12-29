@@ -169,7 +169,7 @@ impl Memory {
         }
         let n = text.chars().count();
         if n > MOST {
-            bail!("偏好最长 {MOST} 字，现在 {n} 字");
+            bail!("自定义指令最长 {MOST} 字，现在 {n} 字");
         }
         std::fs::create_dir_all(&self.dir)?;
         // whoever reads it at this moment gets the old one or the new one, never half of it

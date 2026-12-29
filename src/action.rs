@@ -368,7 +368,7 @@ impl Action {
             Self::SwitchDisplay { screen } => format!("切换到屏幕 {screen}"),
             Self::LookBack { .. } => "查看之前的画面".into(),
             Self::PastDays { .. } => "查看使用记录".into(),
-            Self::Remember => "记住偏好".into(),
+            Self::Remember => "修改自定义指令".into(),
             Self::LookCloser { part: None } => "请求清晰截图".into(),
             Self::LookCloser { .. } => "放大局部".into(),
             Self::Watch { .. } => "留意一处的变化".into(),
