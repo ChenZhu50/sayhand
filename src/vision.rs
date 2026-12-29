@@ -684,7 +684,7 @@ impl Vision {
     /// that stands on the screen can ever be taken for a wish of theirs.
     /// `before`: what they said earlier, only to understand the rest.
     pub async fn wishes(&self, now: &str, before: &str, words: &str, hold: Hold) -> Result<Change, String> {
-        let all: String = memory::lines(now).enumerate().map(|(i, l)| format!("{}. {l}\n", i + 1)).collect();
+        let all: String = memory::items(now).iter().enumerate().map(|(i, l)| format!("{}. {}\n", i + 1, memory::indented(l))).collect();
         let before = if before.is_empty() { String::new() } else { format!("更早说的，已经处理过，只帮你看懂后面的话：\n{before}\n\n") };
         let text = format!("现在的偏好：\n{}\n{before}用户刚才说的：\n{words}", if all.is_empty() { "（还没有）\n" } else { &all });
         tokio::time::timeout(WISHES, self.wished(text, hold)).await.map_err(|_| "超时".to_string())?.map_err(|e| self.auth.redact(&format!("{e:#}")))

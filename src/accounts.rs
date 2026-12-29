@@ -414,7 +414,7 @@ impl Accounts {
             "lang": cfg.lang().name(),
             "rows": rows,
             "talk": {"mode": if cfg.always() { "open" } else { "key" }, "key": cfg.hotkeys.talk, "name": keys::pretty(&cfg.hotkeys.talk), "mic": mic, "mics": mics},
-            "prefs": {"lines": memory::lines(&self.preferences()).collect::<Vec<_>>(), "most": memory::MOST, "log": Self::memory().is_ok_and(|m| m.any())},
+            "prefs": {"lines": memory::items(&self.preferences()), "most": memory::MOST, "log": Self::memory().is_ok_and(|m| m.any())},
         })
     }
 
@@ -423,14 +423,16 @@ impl Accounts {
         Memory::usual(0).context(NO_HOME)
     }
 
-    /// The user's own preferences, one in each line.
+    /// The user's own preferences, as they stand in the file.
     pub fn preferences(&self) -> String {
         Self::memory().map(|m| m.preferences()).unwrap_or_default()
     }
 
-    /// Whoever is at work reads them again before the next step. Empty: there are none any more.
-    pub fn set_preferences(&self, text: &str) -> Result<()> {
-        Self::memory()?.set_preferences(text)
+    /// Whoever is at work reads them again before the next step. `was`: what the user has seen of them; None: all of them are to be `now`.
+    pub fn set_preferences(&self, was: Option<&[String]>, now: &[String]) -> Result<()> {
+        let m = Self::memory()?;
+        let all = was.map(|was| memory::merged(was, now, &memory::items(&m.preferences())));
+        m.set_preferences(&memory::written(all.as_deref().unwrap_or(now)))
     }
 
     /// Delete what was done on the days before and today; whoever is at work forgets it, too.

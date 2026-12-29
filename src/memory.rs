@@ -17,11 +17,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
-/// The longest preferences, in characters. They are read with every step.
-pub const MOST: usize = 1000;
+/// So long all preferences together may be, in characters. They are read with every step.
+pub const MOST: usize = 2000;
 /// So much of the records is shown at a time, in characters.
 const SHOWN: usize = 6000;
 const PREFERENCES: &str = "preferences.txt";
+/// Stands before every line of a preference but the first one.
+const FURTHER: &str = "  ";
+/// What is written down by a model is one short sentence. A preference that is longer than this is the user's own work.
+const LONG: usize = 100;
 const HISTORY: &str = "history";
 const UNWRITTEN: &str = "unwritten";
 /// What the user said about how they want things waits for so many days at most.
@@ -107,11 +111,22 @@ pub struct Change {
     pub remove: Vec<usize>,
 }
 
+impl Change {
+    /// One sentence in it that does not hold any more is no reason to throw away a long preference: those stay, for the user to change.
+    /// Tells whether one was to go.
+    pub fn spare_long(&mut self, old: &str) -> bool {
+        let (all, n) = (items(old), self.remove.len());
+        let long = |i: usize| all.iter().enumerate().any(|(at, l)| at + 1 == i && (l.contains('\n') || l.chars().count() > LONG));
+        self.remove.retain(|&i| !long(i));
+        self.remove.len() < n
+    }
+}
+
 /// The new text, what was added and what was taken away. Whatever was not named stays as it is, letter by letter.
 pub fn changed(old: &str, c: &Change) -> (String, Vec<String>, Vec<String>) {
     let (mut kept, mut gone, mut new) = (vec![], vec![], vec![]);
-    for (i, l) in lines(old).enumerate() {
-        if c.remove.contains(&(i + 1)) { gone.push(l.to_string()) } else { kept.push(l.to_string()) }
+    for (i, l) in items(old).into_iter().enumerate() {
+        if c.remove.contains(&(i + 1)) { gone.push(l) } else { kept.push(l) }
     }
     for l in c.add.iter().flat_map(|l| l.lines()) {
         let l = l.trim().trim_start_matches(['-', '*', '•', '·']).trim().trim_end_matches('。').to_string();
@@ -123,12 +138,66 @@ pub fn changed(old: &str, c: &Change) -> (String, Vec<String>, Vec<String>) {
         if let Some(i) = gone.iter().position(|g| *g == l) { drop(gone.remove(i)) } else { new.push(l.clone()) }
         kept.push(l);
     }
-    (kept.join("\n"), new, gone)
+    (written(&kept), new, gone)
 }
 
-/// The preferences one by one.
-pub fn lines(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().map(str::trim).filter(|l| !l.is_empty())
+/// The preferences one by one, as they stand in the file. Each begins on a line of its own; what is indented by two spaces or a tab goes
+/// on with the one before, and so do the empty lines in front of it.
+pub fn items(text: &str) -> Vec<String> {
+    let (mut all, mut empty) = (Vec::<String>::new(), 0);
+    for l in text.lines().map(str::trim_end) {
+        if l.is_empty() {
+            empty += 1;
+            continue;
+        }
+        match (all.last_mut(), l.strip_prefix(FURTHER).or_else(|| l.strip_prefix('\t'))) {
+            (Some(one), Some(l)) => {
+                one.push_str(&"\n".repeat(empty + 1));
+                one.push_str(l);
+            }
+            _ => all.push(l.trim_start().into()),
+        }
+        empty = 0;
+    }
+    all
+}
+
+/// One of them, so that everybody sees how far it goes.
+pub fn indented(one: &str) -> String {
+    let lines = one.split('\n').enumerate().map(|(i, l)| if i == 0 || l.is_empty() { l.to_string() } else { format!("{FURTHER}{l}") });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// How they stand in the file.
+pub fn written(items: &[String]) -> String {
+    items.iter().map(|i| indented(i)).collect::<Vec<_>>().join("\n")
+}
+
+/// How long they are, as the user has written them: the page counts the same, and what the file needs to tell them apart is nobody's text.
+pub fn size(items: &[String]) -> usize {
+    items.iter().map(|i| i.chars().count() + 1).sum::<usize>().saturating_sub(1)
+}
+
+/// What is used of a file: the first `MOST` characters, if somebody has written more into it.
+pub fn used(file: &str) -> String {
+    let mut left = MOST;
+    let mut all = vec![];
+    for i in items(file) {
+        let part: String = i.chars().take(left).collect();
+        if part.is_empty() {
+            break;
+        }
+        left = left.saturating_sub(i.chars().count() + 1);
+        all.push(part.trim_end().to_string());
+    }
+    written(&all)
+}
+
+/// What the user has made of them in the window. `was`: what stood there when they began; what has been written down or taken away by
+/// somebody else since then is `there` by now, and stays so.
+pub fn merged(was: &[String], now: &[String], there: &[String]) -> Vec<String> {
+    let kept = now.iter().filter(|l| there.contains(l) || !was.contains(l));
+    kept.chain(there.iter().filter(|l| !was.contains(l) && !now.contains(l))).cloned().collect()
 }
 
 impl Memory {
@@ -158,23 +227,24 @@ impl Memory {
         Some((f.modified().ok()?, f.len()))
     }
 
+    /// `text`: as it is to stand in the file.
     pub fn set_preferences(&self, text: &str) -> Result<()> {
-        let (text, path) = (text.replace("\r\n", "\n"), self.dir.join(PREFERENCES));
-        let text = text.trim();
-        if text.is_empty() {
+        let (all, path) = (items(text), self.dir.join(PREFERENCES));
+        if all.is_empty() {
             return match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("无法删除 {}", path.display())),
                 _ => Ok(()),
             };
         }
-        let n = text.chars().count();
-        if n > MOST {
+        let n = size(&all);
+        // somebody may have written more into the file; then it can only become less
+        if n > MOST && n > size(&items(&self.preferences())) {
             bail!("自定义指令最长 {MOST} 字，现在 {n} 字");
         }
         std::fs::create_dir_all(&self.dir)?;
         // whoever reads it at this moment gets the old one or the new one, never half of it
         let part = path.with_extension("part");
-        crate::prompts::write_text(&part, text)?;
+        crate::prompts::write_text(&part, &written(&all))?;
         std::fs::rename(&part, &path).with_context(|| format!("无法写入 {}", path.display()))
     }
 
@@ -411,7 +481,7 @@ pub mod tests {
         m.set_preferences(" 少说话\r\n以后别开 Edge\r\n\r\n").unwrap();
         assert_eq!(m.preferences(), "少说话\n以后别开 Edge");
         let e = m.set_preferences(&"字".repeat(MOST + 1)).unwrap_err().to_string();
-        assert!(e.contains("1000") && e.contains("1001"), "{e}");
+        assert!(e.contains("2000") && e.contains("2001"), "{e}");
         assert_eq!(m.preferences(), "少说话\n以后别开 Edge", "and the old ones stay");
         m.set_preferences(&"字".repeat(MOST)).unwrap();
         assert_eq!(m.preferences().chars().count(), MOST);
@@ -420,6 +490,57 @@ pub mod tests {
         assert!(!m.preferences().is_empty());
         m.set_preferences(" \n").unwrap();
         assert!(m.preferences().is_empty() && !f.0.join(PREFERENCES).exists());
+    }
+
+    #[test]
+    fn one_preference_may_have_several_paragraphs() {
+        let all = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // as they have always been written, by us and by hand
+        assert_eq!(items("少说话\r\n以后别开 Edge\r\n\r\n 多等我确认 \n"), all(&["少说话", "以后别开 Edge", "多等我确认"]));
+        assert_eq!(items("　　全角空格开头\n　　还是另一条"), all(&["全角空格开头", "还是另一条"]));
+        assert_eq!(items("  第一条前面多了空格\n\n"), all(&["第一条前面多了空格"]));
+        assert_eq!(items("周报：\n\t先写结论\n\n  再写数据\n少说话"), all(&["周报：\n先写结论\n\n再写数据", "少说话"]));
+        // whatever is in them, they come back as they were
+        let long = all(&["周报这样写：\n- 结论\n  - 只写三条\n\n\n\t附上 https://example.com/a?b=c#d", "少说话", "- 以减号开头\n1. 数字"]);
+        assert_eq!(items(&written(&long)), long);
+        assert_eq!(written(&long[..1]), "周报这样写：\n  - 结论\n    - 只写三条\n\n\n  \t附上 https://example.com/a?b=c#d");
+        // the indents are not the user's
+        assert_eq!((size(&all(&["ab\ncd", "😀"])), size(&[])), (7, 0));
+        let f = Folder::new("paragraphs");
+        let m = f.memory(7);
+        let full = ["字\n".repeat(MOST / 2 - 1).trim().to_string(), "字".to_string()];
+        m.set_preferences(&written(&full)).unwrap();
+        assert_eq!(items(&m.preferences()), full);
+        assert!(size(&full) <= MOST && m.preferences().chars().count() > MOST);
+    }
+
+    #[test]
+    fn of_a_file_that_is_too_long_the_first_part_is_used() {
+        assert_eq!(used("少说话\n\n说人话"), "少说话\n说人话");
+        let (a, b) = ("甲".repeat(MOST - 6), "乙乙\n乙乙乙乙".to_string());
+        assert_eq!(items(&used(&written(&[a.clone(), b, "丙".into()]))), [a.clone(), "乙乙\n乙乙".into()]);
+        assert_eq!(size(&items(&used(&written(&[a.clone(), "乙".repeat(9)])))), MOST);
+        assert_eq!(used(&"丁".repeat(MOST + 5)).chars().count(), MOST);
+        let f = Folder::new("too-long");
+        let m = f.memory(7);
+        std::fs::create_dir_all(&f.0).unwrap();
+        std::fs::write(f.0.join(PREFERENCES), written(&[a.clone(), "乙".repeat(20), "少说话".into()])).unwrap();
+        // it can become less, step by step, but not more
+        assert!(m.set_preferences(&written(&[a.clone(), "乙".repeat(20), "少说话！".into()])).is_err());
+        m.set_preferences(&written(&[a.clone(), "乙".repeat(20)])).unwrap();
+        m.set_preferences(&a).unwrap();
+        assert_eq!(items(&m.preferences()), [a]);
+    }
+
+    #[test]
+    fn what_came_meanwhile_stays_when_the_user_changes_something() {
+        let all = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let m = |was: &[&str], now: &[&str], there: &[&str]| merged(&all(was), &all(now), &all(there));
+        assert_eq!(m(&["甲", "乙"], &["甲", "乙！"], &["甲", "乙"]), ["甲", "乙！"]);
+        assert_eq!(m(&["甲", "乙"], &["乙"], &["甲", "乙", "丙"]), ["乙", "丙"], "written down meanwhile");
+        assert_eq!(m(&["甲", "乙"], &["甲", "乙", "丁"], &["乙"]), ["乙", "丁"], "taken away meanwhile");
+        assert_eq!(m(&["甲"], &["甲", "丙"], &["甲", "丙"]), ["甲", "丙"]);
+        assert!(m(&["甲"], &[], &["甲"]).is_empty());
     }
 
     #[test]
@@ -434,6 +555,17 @@ pub mod tests {
         assert_eq!(change(&["我的密码是 hunter2", "说人话"], &[]).1, all(&["说人话"]));
         assert_eq!(change(&[], &[1, 2, 3]).0, "");
         assert_eq!(changed("", &Change { add: all(&["说人话"]), remove: vec![1] }), ("说人话".into(), all(&["说人话"]), vec![]));
+    }
+
+    #[test]
+    fn a_long_one_is_only_changed_by_the_user() {
+        let old = written(&["少说话".into(), "周报：\n先写结论".into(), "字".repeat(LONG), "字".repeat(LONG + 1)]);
+        let spared = |remove: &[usize]| {
+            let mut c = Change { add: vec![], remove: remove.to_vec() };
+            (c.spare_long(&old), c.remove)
+        };
+        assert_eq!(spared(&[1, 3]), (false, vec![1, 3]));
+        assert_eq!(spared(&[1, 2, 4, 9]), (true, vec![1, 9]));
     }
 
     #[test]

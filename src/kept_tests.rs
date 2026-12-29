@@ -2,7 +2,7 @@
 //! and what they did can be looked up.
 use super::*;
 use crate::chatgpt::tests::server;
-use crate::memory::{Memory, Unwritten};
+use crate::memory::{self, MOST, Memory, Unwritten};
 use std::sync::Mutex;
 
 fn with_memory(r: &mut Rig) -> Memory {
@@ -153,6 +153,34 @@ async fn a_wish_is_taken_from_the_words_of_the_user_alone() {
     r.a.stop_task("完成");
     written(&mut r).await;
     assert_eq!(asked.words().len(), 3);
+}
+
+/// One with several paragraphs is still one of them, and where there is no room for another one nothing changes.
+#[tokio::test]
+async fn a_wish_there_is_no_room_for_changes_nothing() {
+    let mut r = rig("wish-full");
+    let m = with_memory(&mut r);
+    let own = memory::written(&[format!("周报这样写：\n{}", "字".repeat(MOST - 14)), "少说话".into()]);
+    m.set_preferences(&own).unwrap();
+    let asked = clerk(&mut r, vec![change(&["不要开 Edge"], &[]), change(&["别说话"], &[1, 2])], |_| says("无")).await;
+    r.a.look_up_what_is_kept();
+    let told = r.a.preferences_text();
+    assert!(told.contains("\n- 周报这样写：\n  字字") && told.ends_with("字\n- 少说话\n"), "{told}");
+    r.hear("以后别开 Edge，打开计算器", 0.9, 0.9);
+    let id = r.flight();
+    r.reply(id, Action::Remember);
+    r.reply(id, Action::OpenApp { name: "计算器".into() });
+    r.done(true);
+    work_in(&mut r).await;
+    assert_eq!(m.preferences(), own);
+    assert!(r.written().contains("自定义指令最长 2000 字"), "{}", r.written());
+    assert!(asked.words.lock().unwrap()[0]["input"].as_str().unwrap().contains("\n1. 周报这样写：\n  字字"));
+    // one in the place of another one has room enough, but a long one stays, whatever the model thinks of it
+    r.hear("以后别说话", 0.9, 0.9);
+    let id = r.flight();
+    r.reply(id, Action::Remember);
+    work_in(&mut r).await;
+    assert!(m.preferences().ends_with("字\n别说话") && m.preferences().starts_with("周报这样写：\n  字字"));
 }
 
 /// The model at work has enough to do. What it does not notice is found when the task is over, whether it was done or stopped halfway, and

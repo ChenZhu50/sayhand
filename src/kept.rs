@@ -77,7 +77,7 @@ impl Kept {
     }
 
     fn list(&self) -> String {
-        memory::lines(&self.preferences).map(|l| format!("- {l}\n")).collect()
+        memory::items(&self.preferences).iter().map(|l| format!("- {}\n", memory::indented(l))).collect()
     }
 }
 
@@ -139,8 +139,8 @@ impl Clerk {
             let change = self.vision.wishes(&was, &w.before, &w.words, hold).await;
             let mut out = json!({"ms": t0.elapsed().as_millis() as u64, "again": again, "noticed": w.noticed});
             // the numbers belong to the lines as they were
-            let change = change.and_then(|c| if self.memory.preferences() == was { Ok(memory::changed(&was, &c)) } else { Err("自定义指令刚被改过".into()) });
-            let (text, new, gone) = match change {
+            let change = change.and_then(|mut c| if self.memory.preferences() == was { Ok((c.spare_long(&was), memory::changed(&was, &c))) } else { Err("自定义指令刚被改过".into()) });
+            let (spared, (text, new, gone)) = match change {
                 Ok(c) => c,
                 Err(e) => {
                     out["error"] = json!(e);
@@ -162,10 +162,13 @@ impl Clerk {
             match failed {
                 Some(e) => {
                     say!("！{e:#}");
-                    tell(l.pick("自定义指令没有记下", "Custom instruction not saved"));
+                    // the user has to make room for it; nothing they have written is shortened for that
+                    let full = memory::size(&memory::items(&text)) > MOST;
+                    tell(if full { l.pick("自定义指令已满，没有记下", "Custom instructions are full, not saved") } else { l.pick("自定义指令没有记下", "Custom instruction not saved") });
                 }
                 None if !new.is_empty() => tell(&format!("{}{}", l.pick("已记住：", "Remembered: "), clip(&new.join("；"), NOTE))),
                 None if !gone.is_empty() => tell(&format!("{}{}", l.pick("已去掉：", "Forgotten: "), clip(&gone.join("；"), NOTE))),
+                None if spared => tell(l.pick("较长的自定义指令请在设置里改", "Edit longer custom instructions in Settings")),
                 // most of what is said is about the task at hand, and nobody has asked for anything else
                 None if !w.noticed => {}
                 None if w.words.contains(HIDDEN) => tell(l.pick("密码和 key 不会记下", "Passwords and keys are not saved")),
@@ -215,7 +218,7 @@ impl Agent {
         let Some(m) = &self.kept.memory else { return };
         let stamp = m.stamp();
         if stamp != self.kept.stamp {
-            self.kept.preferences = m.preferences().chars().take(MOST).collect::<String>().trim().into();
+            self.kept.preferences = memory::used(&m.preferences()).into();
             self.kept.stamp = stamp;
         }
         let cleared = m.cleared();

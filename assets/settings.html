@@ -11,7 +11,7 @@
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;overflow:hidden;background:var(--bg)}
 body{font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:15px;line-height:1.6;color:var(--ink);user-select:none;cursor:default}
-button,input{font:inherit;color:inherit}
+button,input,textarea{font:inherit;color:inherit}
 button{border:0;background:none;padding:0;text-align:left;cursor:default}
 :focus{outline:none}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:6px}
@@ -192,14 +192,26 @@ button.row:active kbd,.keys.new kbd{transform:translateY(2px);box-shadow:0 0 0 1
 .dots{display:flex;gap:7px;justify-content:center;margin:18px 0 -8px;flex:none}
 .dots i{width:6px;height:6px;border-radius:3px;background:#d3d5da;transition:width .35s var(--out),background .35s}
 .dots i.on{width:18px;background:var(--ink)}
-/* what it should know about the user, one line each */
+/* what it should know about the user, one row each */
 .lines{flex:1;min-height:0;overflow-y:auto;margin-top:16px;border-top:1px solid var(--line);scrollbar-width:thin;scrollbar-color:#d5d7dc transparent}
 .line{display:flex;align-items:center;gap:10px;min-height:50px;border-bottom:1px solid var(--line)}
-.line input{flex:1;min-width:0;height:44px;border:0;background:none;user-select:text;cursor:text;text-overflow:ellipsis}
+.line input{flex:1;min-width:0;height:44px;padding:0;border:0;background:none;user-select:text;cursor:text;text-overflow:ellipsis}
 .line input:focus-visible{outline:none}
+.line .long{flex:1;min-width:0;height:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .line:focus-within{border-color:var(--ink)}
-.line .ico{width:36px;height:36px;opacity:0}
-.line:hover .ico,.line:focus-within .ico,.line .ico:focus-visible{opacity:1}
+.line .ico{width:32px;height:32px;margin-left:-6px;border-radius:9px;opacity:0;flex:none;transition:color .15s,background .15s,transform .12s}
+.line .ico:hover{background:var(--over)}
+/* the crosses lie below each other at the end; where there is none its place stays free */
+.line .whole:last-child{margin-right:36px}
+.line:hover .ico,.line:focus-within .ico,.line .ico:focus-visible,.line .ico.on{opacity:1}
+/* one of them alone, with as much room as the page has */
+.sheet{flex:1;min-height:0;display:flex;margin-top:18px;padding:12px 6px 12px 16px;border-radius:14px;background:var(--soft)}
+.sheet:focus-within{box-shadow:0 0 0 1.5px var(--ink)}
+.sheet textarea{flex:1;min-width:0;padding:0 10px 0 0;border:0;background:none;resize:none;overflow-wrap:anywhere;user-select:text;cursor:text;scrollbar-width:thin;scrollbar-color:#c3c6cd transparent}
+.sheet textarea:focus{outline:none}
+.count{margin:12px 2px 0;font-size:13px;color:var(--sub);flex:none}
+.count.no{color:var(--bad)}
+.sheet~.count{min-height:21px;margin-bottom:12px}
 .line.fresh{animation:fresh .42s var(--spring)}
 @keyframes fresh{from{opacity:0;transform:translateY(10px)}}
 .ideas{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;flex:none}
@@ -209,7 +221,7 @@ button.row:active kbd,.keys.new kbd{transform:translateY(2px);box-shadow:0 0 0 1
 .line.gone{animation:gone .24s ease-in forwards}
 @keyframes gone{to{opacity:0;transform:translateX(24px)}}
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
-@media (forced-colors:active){.thumb{border:2px solid Highlight}.go,.field,.tile{border:1px solid ButtonText}.tile[aria-pressed=true]{border-color:Highlight}button.row:not(:disabled):hover::before,.who:hover>button:first-child:not(:disabled)::before,.names .at,.pop button:hover{outline:2px solid Highlight;outline-offset:-2px}}
+@media (forced-colors:active){.thumb{border:2px solid Highlight}.go,.field,.sheet,.tile{border:1px solid ButtonText}.tile[aria-pressed=true]{border-color:Highlight}button.row:not(:disabled):hover::before,.who:hover>button:first-child:not(:disabled)::before,.names .at,.pop button:hover{outline:2px solid Highlight;outline-offset:-2px}}
 </style>
 </head>
 <body>
@@ -227,7 +239,7 @@ const WORDS = {
     dropSure: (name) => `删除 ${name}？`, dropped: (then) => "会停下正在做的事，" + then.map(([side, who]) => (who ? `${side}改用 ${who}` : `${side}变为未设置`)).join("，"), test: "测试", testing: "正在测试…", use: "使用",
     speed: "响应速度", "more-plan": "快速更耗订阅额度", "more-api": "快速费用更高", "more-token": "快速消耗更多 token", "no-account": "订阅账户不支持快速模式", "no-project": "API 项目不支持快速模式", "no-now": "快速暂时不可用", normal: "普通", quick: "快速", pointer: "鼠标移动速度", slow: "慢", fast: "快", language: "语言", prefs: "自定义指令", reset: "恢复默认", resetSure: "恢复默认设置？", restore: "恢复", restored: "已恢复", agent: "让 AI 帮你改", copied: "已复制",
     mic: "麦克风", mics: "系统默认", nomic: "没有麦克风", quiet: "没有声音", way: "说话方式", key: "按住说话", open: "持续聆听", hot: "快捷键", press: "按下想用的键", badkey: "这个键不能用",
-    tryKey: (k) => ["按住 ", k, " 说话"], tryOpen: "说句话试试", add: "添加", drop: "删除", clearPrefs: "清空自定义指令", clearLog: "清空使用记录", sureP: "清空自定义指令？", sureL: "清空使用记录？", clear: "清空",
+    tryKey: (k) => ["按住 ", k, " 说话"], tryOpen: "说句话试试", add: "添加", drop: "删除", whole: "展开", done: "完成", left: (n) => `还能写 ${n} 字`, over: (n) => `超出 ${n} 字`, tooMuch: (n, most) => `共 ${n} 字，只用前 ${most} 字`, giveUp: "放弃这次修改？", giveUpYes: "放弃", clearPrefs: "清空自定义指令", clearLog: "清空使用记录", sureP: "清空自定义指令？", sureL: "清空使用记录？", clear: "清空",
     // what can be added with one press: on the button, and as it is written down; … is for the user to fill in
     ideas: [["干活更积极", "干活更积极"], ["少说话", "少说话"], ["多等我确认", "多等我确认，动手前先问我"], ["主要教我怎么做", "主要教我怎么做，不要替我操作"], ["默认用…浏览器", "默认用 … 浏览器"]],
   },
@@ -239,7 +251,7 @@ const WORDS = {
     dropSure: (name) => `Delete ${name}?`, dropped: (then) => "Stops what it is doing. " + then.map(([side, who]) => (who ? `${side} changes to ${who}` : `${side} will not be set`)).join(". "), test: "Test", testing: "Testing…", use: "Use it",
     speed: "Response speed", "more-plan": "Fast uses more of your plan", "more-api": "Fast costs more", "more-token": "Fast uses more tokens", "no-account": "No fast mode on this plan", "no-project": "No fast mode in this project", "no-now": "Unavailable for now", normal: "Normal", quick: "Fast", pointer: "Pointer speed", slow: "Slow", fast: "Fast", language: "Language", prefs: "Custom instructions", reset: "Restore defaults", resetSure: "Restore defaults?", restore: "Restore", restored: "Restored", agent: "Let your AI change it", copied: "Copied",
     mic: "Microphone", mics: "System default", nomic: "No microphone", quiet: "No sound", way: "How to talk", key: "Hold to talk", open: "Just talk", hot: "Shortcut", press: "Press a key", badkey: "This key can’t be used",
-    tryKey: (k) => ["Hold ", k, " and talk"], tryOpen: "Just talk", add: "Add", drop: "Delete", clearPrefs: "Clear custom instructions", clearLog: "Clear history", sureP: "Clear custom instructions?", sureL: "Clear history?", clear: "Clear",
+    tryKey: (k) => ["Hold ", k, " and talk"], tryOpen: "Just talk", add: "Add", drop: "Delete", whole: "Open", done: "Done", left: (n) => `${n} characters left`, over: (n) => `${n} characters too many`, tooMuch: (n, most) => `${n} characters, only the first ${most} are used`, giveUp: "Discard this change?", giveUpYes: "Discard", clearPrefs: "Clear custom instructions", clearLog: "Clear history", sureP: "Clear custom instructions?", sureL: "Clear history?", clear: "Clear",
     ideas: [["Take more initiative", "Take more initiative"], ["Talk less", "Talk less"], ["Ask me first", "Ask me before you do anything"], ["Teach me", "Teach me how, do not do it for me"], ["Browser: …", "Use … as my browser"]],
   },
 };
@@ -249,6 +261,7 @@ const ICON = {
   more: line("M7 3.5 12.5 9 7 14.5", "#646771", 16),
   on: line("M3.5 9.5 7.5 13.5 14.5 5", "#22252d", 18, 'class="tick" stroke-width="2"'),
   drop: line("M5 5l8 8M13 5l-8 8", "currentColor", 16),
+  dots: line("M4 9h.01M9 9h.01M14 9h.01", "currentColor", 18, 'stroke-width="2.2"'),
   good: line("M3.5 9.5 7.5 13.5 14.5 5", "currentColor", 18, 'class="tick"'),
   bad: line("M5 5l8 8M13 5l-8 8", "currentColor"),
   down: line("M4 7l5 5 5-5", "#646771", 16),
@@ -267,11 +280,12 @@ const tell = (what, more) => host && host.postMessage({ do: what, ...more });
 // acc: the accounts there are: plan: { mail }, api, deepseek: { tail }; null: not connected.
 // services: the user's own ones, [{ id, name, url, host, key: there is one, tail, work, hear: the model chosen there for each, "" none yet, full: { work, hear: what the service calls it, "" where its id says it all }, after: { work, hear: null: it does nothing there, or who takes over if it is deleted, { who, id }, who "": nobody } }]. service: { work, hear: the id of the one that is used, "" none of them }.
 // rows: the switches, [{ id, name, value, options: [[value, name], …] }], name and options are keys of WORDS or shown as they are; speed is that of GPT, with why: "", or why it is not fast although that was chosen: account, project, now; speed-deepseek and speed-custom are those of the others, one for all of the user's own services.
-// page: the one to begin with, if there is one. talk: { mode: key | open, key: "f8", name: "F8", mic: "", mics: ["…"], looking: the microphones are still being looked for }. prefs: { lines: ["…"], most, log }: most is how long all of it may be; log: there is something to clear.
+// page: the one to begin with, if there is one. talk: { mode: key | open, key: "f8", name: "F8", mic: "", mics: ["…"], looking: the microphones are still being looked for }. prefs: { lines: ["…"], most, log }: one of them may have several paragraphs; most is how long all of them together may be; log: there is something to clear.
 let state = null;
-// Where the user is. page: hello, first, hearing, mic, talk, ready, home, model, key, custom, service, login, prefs. from: where "back" leads. id: the service that is being changed, "": a new one; up: where it was opened. side: work or hear, what is being chosen. tab: whose settings are open there.
+// Where the user is. page: hello, first, hearing, mic, talk, ready, home, model, key, custom, service, login, prefs, pref: one of these alone. from: where "back" leads. id: the service that is being changed, "": a new one; up: where it was opened. side: work or hear, what is being chosen. tab: whose settings are open there.
+// was: the one that is open alone, as it stands in the list, null: a new one; text: as it is now; at: how far down the list was.
 // edit: another key is being typed although there is one. form, test: the user's own service, as typed and what came of trying it. names: the models it says it has, { of: which address and key, n: which question, all: [[id, full], …], null while it is asked }. pick: the list of microphones is open.
-let view = { page: "", from: "first", who: "deepseek", side: "work", tab: "gpt", id: "", up: "model", edit: false, form: {}, test: null, names: null, pick: false, setup: false, busy: false, wrong: "", sure: "", said: "", grab: false, grabbed: "" };
+let view = { page: "", from: "first", who: "deepseek", side: "work", tab: "gpt", id: "", up: "model", edit: false, form: {}, test: null, names: null, pick: false, setup: false, busy: false, wrong: "", sure: "", said: "", grab: false, grabbed: "", was: null, text: "", at: 0 };
 let heard = 0, fresh = "", hearing = false;
 const last = { work: "", hear: "" }; // the user's own service each side used while this window was open
 
@@ -710,18 +724,35 @@ const PAGES = {
     ];
   },
   prefs: () => {
-    // the program sends all of it anew after each change, and while somebody types nothing is drawn: so always the newest lines are changed
-    const p = state.prefs, now = () => state.prefs.lines, send = () => tell("prefs", { text: now().join("\n") });
-    // as long as all of it together may be
-    const room = (l) => p.most - p.lines.join("\n").length + (l ? l.length : -1);
+    const p = state.prefs, add = () => document.getElementById("add");
+    const open = (was, text) => move({ page: "pref", was, text });
+    // what was typed in a row. If there is no room for it, it goes on on a page of its own, and nothing of it is lost
+    const put = (was, text) => (fits(was, text) ? (keep(was, text), draw()) : open(was, text));
+    // several paragraphs are more than a row can show
+    const paste = (was) => (ev) => {
+      const e = ev.target, text = clean(ev.clipboardData.getData("text")), all = e.value.slice(0, e.selectionStart) + text + e.value.slice(e.selectionEnd);
+      if (!text.includes("\n") && fits(was, clean(all))) return;
+      ev.preventDefault();
+      open(was, all);
+    };
+    // whoever presses a button beside a row has not left it
+    const stay = (ev) => ev.preventDefault();
+    const whole = (was, on) => el("button", { class: "ico whole" + (on ? " on" : ""), "aria-label": w("whole"), onmousedown: stay, onclick: (ev) => open(was(), ev.currentTarget.parentElement.querySelector("input")?.value ?? was()) }, icon("dots"));
     const row = (l, i) => {
+      const long = wide(l), more = l.includes("\n");
+      const change = (ev) => {
+        const was = l;
+        l = clean(ev.target.value);
+        if (view.page === "prefs") put(was, l);
+      };
       const e = el("div", { class: "line" + (fresh === "l-" + i ? " fresh" : "") },
-        el("input", { value: l, id: "l-" + i, "aria-label": w("prefs"), maxlength: room(l), spellcheck: "false", onchange: (ev) => { const text = ev.target.value.trim(); now().splice(at(), 1, ...(text ? [text] : [])); send(); draw(); }, onkeydown: (ev) => ev.key === "Enter" && !ev.isComposing && ev.target.blur() }),
-        el("button", { class: "ico", "aria-label": w("drop"), onclick: () => {
+        long ? el("button", { class: "long", id: "l-" + i, onclick: () => open(l, l) }, l.split("\n")[0] + (more ? "…" : ""))
+          : el("input", { value: l, id: "l-" + i, "aria-label": w("prefs"), spellcheck: "false", onpaste: (ev) => paste(l)(ev), onchange: change, onkeydown: (ev) => { if (ev.key !== "Enter" || ev.isComposing) return; ev.preventDefault(); ev.target.blur(); } }),
+        whole(() => l, long),
+        el("button", { class: "ico drop", "aria-label": w("drop"), onmousedown: stay, onclick: () => {
           if (e.classList.contains("gone")) return;
-          now().splice(at(), 1);
+          keep(l, "");
           e.classList.add("gone");
-          send();
           setTimeout(() => {
             // it has been drawn anew in the meantime, or another one is still on its way out
             if (!e.isConnected) return;
@@ -729,41 +760,61 @@ const PAGES = {
             if (!document.querySelector(".line.gone")) draw();
           }, 220);
         } }, icon("drop")));
-      // lines that are just disappearing have left the list already
-      const at = () => [...e.parentElement.querySelectorAll(".line:not(.gone)")].indexOf(e);
       return e;
     };
-    const add = (ev) => {
-      const text = ev.target.value.trim();
-      // what is still open the user has to fill in first
-      if (ev.key !== "Enter" || ev.isComposing || !text || text.includes("…")) return;
-      put(text);
-      document.getElementById("add")?.focus();
-    };
-    const put = (text) => {
-      now().push(text);
-      send();
-      fresh = "l-" + (now().length - 1);
-      draw();
+    const down = () => { document.querySelector(".lines").scrollTop = 1e6; };
+    const another = (text) => {
+      fresh = "l-" + state.prefs.lines.length;
+      put(null, text);
       fresh = "";
-      document.querySelector(".lines").scrollTop = 1e6;
+      if (view.page === "prefs") down();
+    };
+    const enter = (ev) => {
+      const text = clean(ev.target.value);
+      // what is still open the user has to fill in first
+      if (ev.key !== "Enter" || ev.isComposing || !text || w("ideas").some(([, t]) => t === text && t.includes("…"))) return;
+      ev.preventDefault();
+      another(text);
+      add()?.focus();
     };
     const idea = ([name, text]) => el("button", { class: "idea", onclick: () => {
-      const at = text.indexOf("…"), add = document.getElementById("add");
-      if (at < 0) return put(text);
+      const at = text.indexOf("…");
+      if (at < 0) return another(text);
       // the user writes the rest of it
-      add.value = text;
-      add.focus();
-      add.setSelectionRange(at, at + 1);
-      document.querySelector(".lines").scrollTop = 1e6;
+      add().value = text;
+      add().focus();
+      add().setSelectionRange(at, at + 1);
+      down();
     } }, name);
-    const ideas = w("ideas").filter(([, text]) => !p.lines.some((l) => { const [a, b] = text.split("…"); return b === undefined ? l === text : l.startsWith(a) && l.endsWith(b); }) && text.length < room());
+    const n = left(null, ""), much = size(p.lines);
+    const ideas = w("ideas").filter(([, text]) => !p.lines.some((l) => { const [a, b] = text.split("…"); return b === undefined ? l === text : l.startsWith(a) && l.endsWith(b); }) && text.length < n);
     return [
       el("h1", {}, w("prefs")),
-      el("div", { class: "lines" }, p.lines.map(row), room() > 0 && el("div", { class: "line" }, el("input", { id: "add", placeholder: w("add"), "aria-label": w("add"), maxlength: room(), spellcheck: "false", onkeydown: add }))),
+      el("div", { class: "lines" }, p.lines.map(row), n > 0 && el("div", { class: "line" }, el("input", { id: "add", placeholder: w("add"), "aria-label": w("add"), spellcheck: "false", onpaste: paste(null), onkeydown: enter }), whole(() => null, true))),
+      n < NEAR && el("p", { class: "count" + (much > p.most ? " no" : "") }, much > p.most ? w("tooMuch")(much, p.most) : w("left")(Math.max(0, n))),
       ideas.length > 0 && el("div", { class: "ideas" }, ideas.map(idea)),
-      el("div", { class: "foot", style: "margin-top:14px" }, sure("clear-prefs", "sureP", "clear", () => { p.lines = []; send(); }) || sure("clear-log", "sureL", "clear", () => { p.log = false; tell("forget"); }) || [p.lines.length > 0 && text(w("clearPrefs"), () => move({ sure: "clear-prefs" }), { id: "clear-prefs" }), el("span", { style: "flex:1" }), p.log && text(w("clearLog"), () => move({ sure: "clear-log" }), { id: "clear-log" })]),
+      el("div", { class: "foot", style: "margin-top:14px" }, sure("clear-prefs", "sureP", "clear", () => { state.prefs.lines = []; tell("prefs", { now: [] }); }) || sure("clear-log", "sureL", "clear", () => { p.log = false; tell("forget"); }) || [p.lines.length > 0 && text(w("clearPrefs"), () => move({ sure: "clear-prefs" }), { id: "clear-prefs" }), el("span", { style: "flex:1" }), p.log && text(w("clearLog"), () => move({ sure: "clear-log" }), { id: "clear-log" })]),
     ];
+  },
+  pref: () => {
+    const box = el("textarea", { id: "long", "aria-label": w("prefs"), spellcheck: "false", oninput: () => { view.text = box.value; count(); }, onchange: () => {
+      // the user looks at something else; what fits is safe already
+      const text = clean(view.text);
+      if (view.page !== "pref" || !text || !fits(view.was, text)) return;
+      keep(view.was, text);
+      view.was = text;
+    } });
+    box.value = view.text;
+    const note = el("p", { class: "count" }), done = go(w("done"), () => move({ page: "prefs" }), { id: "done" });
+    const count = () => {
+      const text = clean(view.text), n = left(view.was, text);
+      note.textContent = n < 0 ? w("over")(-n) : n < NEAR ? w("left")(n) : "";
+      note.classList.toggle("no", n < 0);
+      done.disabled = !fits(view.was, text);
+    };
+    count();
+    const no = sure("give-up", "giveUp", "giveUpYes", () => { view.text = view.was ?? ""; move({ page: "prefs" }); });
+    return [el("h1", {}, w("prefs")), el("div", { class: "sheet" }, box), note, no ? el("div", { class: "foot", style: "margin:0;min-height:52px;flex:none" }, no) : done];
   },
 
   // the hand or the ear: who it is on top, and below it everything that belongs to this one, and nothing else
@@ -813,7 +864,7 @@ const PAGES = {
   },
 };
 
-const BACK = { first: () => "hello", hearing: () => (view.setup ? "hello" : "home"), mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => (state.hear ? "talk" : "hearing"), model: () => "home", prefs: () => "home", key: () => view.from, custom: () => view.from, service: () => view.up, login: () => view.from };
+const BACK = { first: () => "hello", hearing: () => (view.setup ? "hello" : "home"), mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => (state.hear ? "talk" : "hearing"), model: () => "home", prefs: () => "home", pref: () => "prefs", key: () => view.from, custom: () => view.from, service: () => view.up, login: () => view.from };
 const SKIP = { first: "mic", mic: "talk", talk: "ready" };
 
 // The first start is over: the ball goes to its place at the top of the screen, and the program takes over from there.
@@ -858,6 +909,11 @@ function move(to) {
   if (view.grab) tell("grab", { on: false });
   const from = view.page;
   const other = to.page && to.page !== from;
+  if (other && from === "pref") {
+    // there is no room for it: the user says whether it is to go
+    if (!fits(view.was, clean(view.text))) return view.sure || move({ sure: "give-up" });
+    keep(view.was, clean(view.text));
+  } else if (other) view.at = document.querySelector(".lines")?.scrollTop || 0;
   if (!to.linked && ((from === "login" && view.busy && other) || (view.test === "run" && (other || to.test === null)))) tell("cancel");
   if (other) view = { ...view, busy: false, wrong: "", sure: "", said: "", key: "", edit: false, form: {}, test: null, names: null, linked: false };
   view.grab = false;
@@ -874,9 +930,21 @@ function move(to) {
   if (other) level(0);
 }
 
+// Between pressing and letting go nothing is drawn anew: another button would lie under the pointer then, and nothing would come of it.
+let held = 0, late = 0;
+const after = (ms) => {
+  clearTimeout(late);
+  // whoever is in a row is not disturbed
+  late = setTimeout(() => { late = 0; if (view.page !== "prefs" || document.activeElement?.tagName !== "INPUT") draw(); }, ms);
+};
+addEventListener("pointerdown", () => { held = Date.now(); }, true);
+for (const up of ["pointerup", "pointercancel"]) addEventListener(up, () => { held = 0; if (late) after(0); }, true);
 function draw(other) {
   if (!state) return;
-  const page = document.getElementById("page"), ball = document.getElementById("ball"), focus = document.activeElement?.id, before = Object.fromEntries([...document.querySelectorAll(".thumb")].map((t) => [t.id, t.style.transform])), at = document.querySelector(".many,#pop")?.scrollTop, was = !!document.getElementById("pop");
+  if (!other && Date.now() - held < 800) return after(800);
+  clearTimeout(late);
+  late = 0;
+  const page = document.getElementById("page"), ball = document.getElementById("ball"), focus = document.activeElement?.id, before = Object.fromEntries([...document.querySelectorAll(".thumb")].map((t) => [t.id, t.style.transform])), at = document.querySelector(".many,#pop,.lines,#long")?.scrollTop, was = !!document.getElementById("pop");
   document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
   const back = BACK[view.page]?.(), skip = view.setup && SKIP[view.page];
   page.replaceChildren(el("header", {}, back ? el("button", { class: "ico", "aria-label": w("back"), id: "back", onclick: () => move({ page: back }) }, icon("back")) : el("span"), skip && text(w("skip"), () => move({ page: skip }), { id: "skip" })), ...PAGES[view.page]().flat().filter(Boolean));
@@ -891,12 +959,17 @@ function draw(other) {
     void page.offsetWidth;
     page.classList.add("in");
     // with a service that is there already only the model may be missing
-    const first = view.page === "service" && view.id ? !view.form.model && "c-model" : ["key", "c-url", "next"].find((id) => document.getElementById(id));
+    const first = view.page === "service" && view.id ? !view.form.model && "c-model" : ["key", "c-url", "long", "next"].find((id) => document.getElementById(id));
     if (first) document.getElementById(first).focus({ focusVisible: false });
+    const rows = document.querySelector(".lines"), box = document.getElementById("long");
+    if (rows) rows.scrollTop = view.at;
+    // whoever wants to read begins at the top, whoever was writing goes on
+    if (box) box.setSelectionRange(...(view.text === view.was ? [0, 0] : [view.text.length, view.text.length]));
+    if (box) box.scrollTop = view.text === view.was ? 0 : 1e6;
     return;
   }
   page.classList.remove("in");
-  const list = document.querySelector(".many,#pop");
+  const list = document.querySelector(".many,#pop,.lines,#long");
   if (list && at) list.scrollTop = at;
   if (list?.id === "pop") {
     list.style.top = document.getElementById("mic").getBoundingClientRect().bottom - 2 + "px";
@@ -927,6 +1000,40 @@ function level(v) {
   if (q) q.textContent = hearing && state.talk.mics.length && Date.now() - heard > 6000 ? w("quiet") : "";
 }
 
+// --- what the user wants from it ---
+
+// There is nothing to be seen of how much room is left until it is less than this.
+const NEAR = 200;
+const clean = (text) => text.replace(/\r\n?/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").trim();
+// so many characters, counted as the program does
+const size = (all) => [...all.join("\n")].length;
+// All of them with one changed. was: as it stands in the list, null: a new one; text: "" if it goes.
+function changed(was, text) {
+  const all = [...state.prefs.lines], at = was === null ? -1 : all.indexOf(was);
+  all.splice(at < 0 ? all.length : at, at < 0 ? 0 : 1, ...(text ? [text] : []));
+  return all;
+}
+// so many characters can still be written here
+const left = (was, text) => state.prefs.most - (text ? size(changed(was, text)) : size(changed(was, "x")) - 1);
+// somebody may have written more into the file; then it can only become less
+const fits = (was, text) => !text || left(was, text) >= Math.min(0, state.prefs.most - size(state.prefs.lines));
+let sent = null;
+function keep(was, text) {
+  if (text === (was ?? "")) return;
+  const now = changed(was, text);
+  // the program may have written something down in the meantime, so it has to know what stood here
+  tell("prefs", { was: state.prefs.lines, now });
+  sent = { was, text };
+  state.prefs.lines = now;
+  if (was === null) view.at = 1e6;
+}
+const pen = document.createElement("canvas").getContext("2d");
+// more than a row can show
+function wide(l) {
+  pen.font = "15px " + getComputedStyle(document.body).fontFamily;
+  return l.includes("\n") || pen.measureText(l).width > 268;
+}
+
 // --- what the program says ---
 
 function learn(s) {
@@ -944,7 +1051,7 @@ const SAYS = {
     // it was deleted: back to the others, and without any others to whoever has taken over
     if (view.page === "service" && view.id && !state.services.some((x) => x.id === view.id) && (view.setup || any())) return move({ page: view.up, tab: state.services.length ? "custom" : tabOf(view.side) });
     // whoever is typing is not disturbed: the page is drawn anew with the next thing they press
-    const typing = document.activeElement?.tagName === "INPUT";
+    const typing = document.activeElement?.tagName === "INPUT" || view.page === "pref";
     if (view.setup) return typing || draw();
     if (!any() && !["key", "custom", "login"].includes(view.page)) return move({ page: "first", setup: true });
     typing || draw();
@@ -960,6 +1067,8 @@ const SAYS = {
     else move({ page: "model", side, tab: tabOf(side), linked: true, busy: false, wrong: "", key: "", edit: false, form: {}, test: null });
     fresh = "";
   },
+  // what was written last could not be kept: it is there again, so that nothing of it is lost
+  unsaved: () => sent?.text && view.page !== "pref" && move({ page: "pref", ...sent }),
   // cure, after signing in: again, or other: with another account
   failed(m) {
     if (view.busy) move({ busy: false, wrong: m.why, cure: m.cure });
@@ -1009,7 +1118,7 @@ addEventListener("keydown", (e) => {
   if (back) move({ page: back });
   else if (e.key === "Escape" && !view.setup) tell("close");
 });
-addEventListener("contextmenu", (e) => e.target.tagName !== "INPUT" && e.preventDefault());
+addEventListener("contextmenu", (e) => !["INPUT", "TEXTAREA"].includes(e.target.tagName) && e.preventDefault());
 addEventListener("dragstart", (e) => e.preventDefault());
 // how many pixels of the display one of ours takes; the text size chosen in Windows is part of it
 tell("ready", { scale: devicePixelRatio });

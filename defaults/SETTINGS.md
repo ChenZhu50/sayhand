@@ -57,6 +57,8 @@ Defaults are in brackets.
 
 Custom instructions and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
 
+Custom instructions are in `preferences.txt`, which can be changed with any text editor: one on each line; if one has several paragraphs, its further lines begin with two spaces. All of them together may have 2000 characters, and what is beyond that is not used.
+
 - `keep_days` (7): how many days the history is kept. 0 records nothing. Custom instructions are not affected and never expire.
 
 ### [model]

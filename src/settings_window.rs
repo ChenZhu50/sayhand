@@ -585,10 +585,15 @@ impl Window {
             }
             // whoever is at work reads these again by itself
             "prefs" => {
-                if let Err(e) = self.app.accounts().set_preferences(s("text")) {
+                let all = |k: &str| Some(m[k].as_array()?.iter().filter_map(|l| l.as_str().map(String::from)).collect::<Vec<_>>());
+                let done = self.app.accounts().set_preferences(all("was").as_deref(), &all("now").unwrap_or_default());
+                if let Err(e) = &done {
                     complain(&format!("{e:#}"));
                 }
                 self.state();
+                if done.is_err() {
+                    self.say(&json!({"say": "unsaved"}));
+                }
             }
             "forget" => {
                 if let Err(e) = self.app.accounts().clear_history() {
