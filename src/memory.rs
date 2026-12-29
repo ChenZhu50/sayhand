@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
@@ -38,6 +39,15 @@ pub struct Entry {
     pub notes: Vec<String>,
     pub answers: Vec<String>,
     pub ending: &'static str,
+}
+
+/// Where a record lies, for the note that is written about it later.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    day: NaiveDate,
+    id: String,
+    /// The records were cleared so often by then.
+    cleared: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -216,9 +226,10 @@ impl Memory {
         CLEARED.lock().unwrap().get(&self.dir).copied().unwrap_or(0)
     }
 
-    pub fn record(&self, from: DateTime<Local>, to: DateTime<Local>, e: &Entry) -> Result<()> {
+    /// None: nothing is recorded.
+    pub fn record(&self, from: DateTime<Local>, to: DateTime<Local>, e: &Entry) -> Result<Option<Mark>> {
         if !self.records() {
-            return Ok(());
+            return Ok(None);
         }
         let day = to.date_naive();
         if !self.file(day).exists() {
@@ -227,10 +238,24 @@ impl Memory {
         // the newest ones say what came of it
         let texts = |all: &[String]| all[all.len().saturating_sub(TEXTS)..].iter().map(|t| hide(&both_ends(t.trim(), TEXT))).collect::<Vec<_>>();
         let time = |t: DateTime<Local>| t.format("%Y-%m-%d %H:%M").to_string();
-        let line = json!({"from": time(from), "to": time(to), "said": both_ends(&hide(e.said.trim()), SAID), "name": e.name.as_deref().map(hide), "opened": e.opened, "steps": e.steps,
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = format!("{}-{}", Local::now().timestamp_millis(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let line = json!({"id": id, "from": time(from), "to": time(to), "said": both_ends(&hide(e.said.trim()), SAID), "name": e.name.as_deref().map(hide), "opened": e.opened, "steps": e.steps,
             "notes": texts(&e.notes), "answers": texts(&e.answers), "ending": e.ending});
         std::fs::create_dir_all(self.dir.join(HISTORY))?;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.file(day))?;
+        f.write_all(format!("{line}\n").as_bytes())?;
+        Ok(Some(Mark { day, id, cleared: self.cleared() }))
+    }
+
+    /// What there is to say about a record, written a little later. It is a line of its own: a record is never touched again.
+    pub fn note(&self, about: &Mark, text: &str) -> Result<()> {
+        // whoever has cleared the records in the meantime does not want to find anything of them
+        if !self.records() || self.cleared() != about.cleared || !self.file(about.day).exists() {
+            return Ok(());
+        }
+        let line = json!({"about": about.id, "note": hide(&both_ends(text.trim(), TEXT))});
+        let mut f = std::fs::OpenOptions::new().append(true).open(self.file(about.day))?;
         f.write_all(format!("{line}\n").as_bytes())?;
         Ok(())
     }
@@ -242,7 +267,9 @@ impl Memory {
         let mut all: Vec<String> = vec![];
         for d in kept.iter().filter(|d| (from..=to).contains(*d)) {
             let text = std::fs::read(self.file(*d)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-            all.extend(text.lines().filter_map(|l| serde_json::from_str(l).ok()).map(|v| in_words(&v)));
+            let (notes, records): (Vec<Value>, Vec<Value>) = text.lines().filter_map(|l| serde_json::from_str(l).ok()).partition(|v: &Value| v["about"].is_string());
+            let note = |v: &Value| notes.iter().rfind(|n| n["about"] == v["id"]).and_then(|n| n["note"].as_str()).unwrap_or("").to_string();
+            all.extend(records.iter().map(|v| in_words(v, &note(v))));
         }
         let days = |all: &[NaiveDate]| all.iter().map(|d| d.format(DATE).to_string()).collect::<Vec<_>>().join(", ");
         let there = if kept.is_empty() { "nothing has been recorded yet".into() } else { format!("there are records of {}", days(&kept)) };
@@ -259,13 +286,14 @@ impl Memory {
     }
 }
 
-/// One record as a line for the model.
-fn in_words(v: &Value) -> String {
+/// One record as a line for the model. `note`: what was written about it later; empty: nothing.
+fn in_words(v: &Value, note: &str) -> String {
     let s = |k: &str| v[k].as_str().unwrap_or("");
     let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
     let mut out = format!("- {} to {}. The user said: {}.", s("from"), s("to").split(' ').next_back().unwrap_or(""), s("said").replace('\n', " / "));
     let mut add = |what: &str, text: String| if !text.is_empty() { out += &format!(" {what}: {}.", text.replace('\n', " / ")) };
     add("You called it", s("name").into());
+    add("In short", note.trim_end_matches(['.', '。']).into());
     add("You opened", list("opened").join(", "));
     add("You noted", list("notes").join("; "));
     add("You answered", list("answers").join("; "));
@@ -408,6 +436,30 @@ pub mod tests {
         // a line that was cut off when the power went does not spoil the rest
         std::fs::OpenOptions::new().append(true).open(m.file(day(d))).unwrap().write_all(b"{\"from\": \"2026").unwrap();
         assert!(m.told(day(d), day(d), day(d)).contains("第99件"));
+    }
+
+    #[test]
+    fn a_note_finds_its_record() {
+        let f = Folder::new("note");
+        let (m, d) = (f.memory(7), "2026-12-27");
+        let mut marks = vec![];
+        for n in 1..=3 {
+            marks.push(m.record(at(d, 9), at(d, 9), &entry(&format!("第{n}件"))).unwrap().unwrap());
+        }
+        m.note(&marks[1], "表存成了 报价.xlsx，还差第三家。密码是 hunter2").unwrap();
+        let t = m.told(day(d), day(d), day(d));
+        let lines: Vec<&str> = t.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(lines.len(), 3, "it is no record of its own: {t}");
+        assert!(lines[1].contains("第2件") && lines[1].contains("In short: 表存成了 报价.xlsx") && !t.contains("hunter2"), "{t}");
+        assert!(!lines[0].contains("In short") && !lines[2].contains("In short"), "{t}");
+        // cleared in the meantime
+        m.clear().unwrap();
+        m.note(&marks[1], "晚了").unwrap();
+        assert!(!m.any());
+        m.record(at(d, 10), at(d, 10), &entry("新的")).unwrap();
+        m.note(&marks[1], "晚了").unwrap();
+        assert!(!m.told(day(d), day(d), day(d)).contains("晚了"));
+        assert_eq!(f.memory(0).record(at(d, 9), at(d, 9), &entry("不记")).unwrap(), None);
     }
 
     #[test]

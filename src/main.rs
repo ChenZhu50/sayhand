@@ -3,6 +3,8 @@
 
 mod accounts;
 mod action;
+#[allow(dead_code)] // not asked for by anybody yet
+mod afterwards;
 mod agent;
 mod annotate;
 mod annotate_demo;
@@ -23,6 +25,8 @@ mod displays;
 mod executor;
 mod frame;
 mod frame_history;
+#[allow(dead_code)] // not asked for by anybody yet
+mod hearing;
 mod input;
 mod input_hook;
 mod key;
@@ -37,6 +41,8 @@ mod memory;
 mod overlay;
 mod phrases;
 mod pointer_lease;
+#[allow(dead_code)] // not asked for by anybody yet
+mod probe;
 mod prompts;
 mod proxy;
 mod replay;
@@ -53,6 +59,8 @@ mod ui;
 mod vision;
 mod voice;
 mod wincrypt;
+#[allow(dead_code)] // not asked for by anybody yet
+mod wire;
 mod write_along;
 
 use agent::{Agent, Ev, Hearing, Opts, Parts};

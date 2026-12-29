@@ -57,6 +57,17 @@ impl Resampler {
     }
 }
 
+/// The same sound with so many samples a second.
+pub fn at_rate(sound: &[i16], rate: u32) -> Vec<i16> {
+    if rate == RATE {
+        return sound.into();
+    }
+    let (mut r, mut out) = (Resampler::new(RATE, rate), vec![]);
+    let input: Vec<f32> = sound.iter().map(|&s| s as f32 / 32768.0).chain(std::iter::repeat_n(0.0, HALF)).collect();
+    r.feed(&input, &mut out);
+    out.into_iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16).collect()
+}
+
 /// Turns interleaved samples into finished chunks.
 struct Chunker {
     rs: Option<Resampler>,
@@ -94,8 +105,12 @@ impl Chunker {
 /// Minimal RIFF reader: PCM16 only, any rate and channel count.
 pub fn read_wav(path: &Path) -> Result<Vec<Vec<i16>>> {
     let b = std::fs::read(path).with_context(|| format!("无法读取 {}", path.display()))?;
+    wav_chunks(&b).with_context(|| path.display().to_string())
+}
+
+pub fn wav_chunks(b: &[u8]) -> Result<Vec<Vec<i16>>> {
     if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" {
-        bail!("{} 不是 wav", path.display());
+        bail!("不是 wav");
     }
     let (mut i, mut fmt, mut out) = (12, None, vec![]);
     while i + 8 <= b.len() {

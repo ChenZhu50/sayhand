@@ -327,7 +327,7 @@ async fn the_key_records_until_it_is_let_go() {
     .await;
     let mut r = held("record", Some(Transcriber::new(service::to(Api::DeepSeek, &url), Key::fake("k")).unwrap()));
     let file = r.dir.join("speech.wav");
-    std::fs::write(&file, crate::transcriber::wav(&service::speech(3.0))).unwrap();
+    std::fs::write(&file, crate::transcriber::wav(&service::speech(3.0), crate::audio::RATE)).unwrap();
     r.a.opts.source = Source::Wav(file);
     let ms = Duration::from_millis;
     async fn next(r: &mut Rig) {
@@ -356,7 +356,7 @@ async fn the_key_records_until_it_is_let_go() {
     // a tap sends the same again
     r.a.opts.source = Source::Wav({
         let f = r.dir.join("silence.wav");
-        std::fs::write(&f, crate::transcriber::wav(&vec![0; 24000])).unwrap();
+        std::fs::write(&f, crate::transcriber::wav(&vec![0; 24000], crate::audio::RATE)).unwrap();
         f
     });
     r.a.on_guard(GuardEv::Talk(true));
@@ -857,7 +857,7 @@ async fn a_pause_is_enough_to_write_down_the_beginning() {
     r.a.cfg.provider.ahead = true;
     let file = r.dir.join("speech.wav");
     let quiet = vec![0; 12000];
-    std::fs::write(&file, crate::transcriber::wav(&[service::speech(0.8), quiet, service::speech(0.8)].concat())).unwrap();
+    std::fs::write(&file, crate::transcriber::wav(&[service::speech(0.8), quiet, service::speech(0.8)].concat(), crate::audio::RATE)).unwrap();
     r.a.opts.source = Source::Wav(file);
     r.a.on_guard(GuardEv::Talk(true));
     let t0 = Instant::now();

@@ -74,7 +74,7 @@ pub fn join(all: &[String]) -> String {
     })
 }
 
-pub fn wav(sound: &[i16]) -> Vec<u8> {
+pub fn wav(sound: &[i16], rate: u32) -> Vec<u8> {
     let len = (sound.len() * 2) as u32;
     let mut b = Vec::with_capacity(44 + len as usize);
     b.extend(b"RIFF");
@@ -83,7 +83,7 @@ pub fn wav(sound: &[i16]) -> Vec<u8> {
     b.extend(16u32.to_le_bytes());
     // plain samples, one channel
     b.extend([1u16, 1].iter().flat_map(|v| v.to_le_bytes()));
-    b.extend([RATE, RATE * 2].iter().flat_map(|v| v.to_le_bytes()));
+    b.extend([rate, rate * 2].iter().flat_map(|v| v.to_le_bytes()));
     b.extend([2u16, 16].iter().flat_map(|v| v.to_le_bytes()));
     b.extend(b"data");
     b.extend(len.to_le_bytes());
@@ -92,9 +92,11 @@ pub fn wav(sound: &[i16]) -> Vec<u8> {
 }
 
 const BOUNDARY: &str = "----form-7d1f0c52a94be36880";
+/// The kind of body that `form` makes.
+pub const FORM: &str = "multipart/form-data; boundary=----form-7d1f0c52a94be36880";
 
 /// A form with these fields and the recording as its file.
-fn form(fields: &[(&str, &str)], file: &[u8]) -> Vec<u8> {
+pub fn form(fields: &[(&str, &str)], file: &[u8]) -> Vec<u8> {
     let mut b = vec![];
     for (name, value) in fields {
         // a line break would end the field too early
@@ -201,9 +203,9 @@ impl Transcriber {
 
     async fn one(&self, sound: &[i16], ledger: &Ledger) -> Result<String> {
         let (url, fields) = request(&self.to);
-        let body = bytes::Bytes::from(form(&fields, &wav(sound)));
+        let body = bytes::Bytes::from(form(&fields, &wav(sound, RATE)));
         let ask = async || -> Result<(reqwest::StatusCode, String)> {
-            let r = self.http.post(&url).header("Authorization", self.key.bearer()).header("Content-Type", format!("multipart/form-data; boundary={BOUNDARY}")).body(body.clone()).send();
+            let r = self.http.post(&url).header("Authorization", self.key.bearer()).header("Content-Type", FORM).body(body.clone()).send();
             let r = tokio::time::timeout(PATIENCE, r).await.context("请求超时")??;
             Ok((r.status(), tokio::time::timeout(PATIENCE, r.text()).await.context("回答中断")??))
         };
