@@ -533,11 +533,24 @@ impl Vision {
 
     /// Whether somebody who has said so much, and is still talking, can be helped already.
     pub async fn clear(&self, words: &str, hold: Hold) -> Result<bool, String> {
-        let body = json!({"model": self.provider.model, "reasoning": {"effort": "none"}, "max_output_tokens": 8, "instructions": self.prompts.note("clear", &[]), "input": format!("听到的：{words}")});
+        let mut body = json!({"model": self.provider.model, "reasoning": {"effort": "none"}, "max_output_tokens": 8, "instructions": self.prompts.note("clear", &[]), "input": format!("听到的：{words}")});
+        if self.provider.api == Api::OpenAi {
+            body["store"] = json!(false);
+        }
         let ask = async {
-            let r: Value = self.send(body).await?.json().await?;
-            hold.settle(token_cost(&self.provider.model, &self.provider.price, "", &r["usage"]), json!({"model": self.provider.model, "clear": true, "usage": r["usage"]}));
-            let said = r["output"].as_array().into_iter().flatten().filter_map(|o| o["content"].as_array()).flatten().filter_map(|c| c["text"].as_str()).collect::<String>();
+            let mut said = String::new();
+            let r = if let Some(p) = self.auth.plan() {
+                // it answers in no other way than piece by piece
+                body["stream"] = json!(true);
+                p.fit(&mut body)?;
+                let see = |e: &Value| said += e["delta"].as_str().filter(|_| e["type"] == "response.output_text.delta").unwrap_or("");
+                self.in_pieces(body, see).await?
+            } else {
+                let r: Value = self.send(body).await?.json().await?;
+                said = r["output"].as_array().into_iter().flatten().filter_map(|o| o["content"].as_array()).flatten().filter_map(|c| c["text"].as_str()).collect();
+                r
+            };
+            self.book(hold, "clear", "", &r);
             anyhow::Ok(said.trim().starts_with('能'))
         };
         tokio::time::timeout(SECOND_LOOK, ask).await.map_err(|_| "too late".to_string())?.map_err(|e| self.auth.redact(&format!("{e:#}")))
@@ -564,22 +577,36 @@ impl Vision {
         if let Some(p) = self.auth.plan() {
             p.fit(&mut body)?;
         }
-        let mut pieces = Pieces::Http { buf: vec![], stream: Box::pin(self.send(body).await?.bytes_stream()) };
         let mut change = None;
-        while let Some(e) = pieces.next().await? {
-            match e["type"].as_str().unwrap_or("") {
-                "response.function_call_arguments.done" => change = e["arguments"].as_str().and_then(wish),
-                "response.completed" => {
-                    let r = &e["response"];
-                    let (plan, tier) = (self.auth.plan().is_some(), r["service_tier"].as_str().unwrap_or(&m.tier));
-                    let worth = token_cost(&m.model, &m.price, if plan { &m.tier } else { tier }, &r["usage"]);
-                    let mut info = json!({"model": m.model, "wishes": true, "usage": r["usage"]});
-                    if plan {
-                        info["worth"] = json!(worth);
-                    }
-                    hold.settle(if plan { 0.0 } else { worth }, info);
-                    return change.context("回答无法读取");
+        let r = self
+            .in_pieces(body, |e| {
+                if e["type"] == "response.function_call_arguments.done" {
+                    change = e["arguments"].as_str().and_then(wish);
                 }
+            })
+            .await?;
+        let tier = r["service_tier"].as_str().filter(|_| self.auth.plan().is_none()).unwrap_or(&m.tier);
+        self.book(hold, "wishes", tier, &r);
+        change.context("回答无法读取")
+    }
+
+    /// Write down what a small question on the side has cost. `what`: which one it was.
+    fn book(&self, hold: Hold, what: &str, tier: &str, r: &Value) {
+        let (m, plan) = (&self.provider, self.auth.plan().is_some());
+        let worth = token_cost(&m.model, &m.price, tier, &r["usage"]);
+        let mut info = json!({"model": m.model, what: true, "usage": r["usage"]});
+        if plan {
+            info["worth"] = json!(worth);
+        }
+        hold.settle(if plan { 0.0 } else { worth }, info);
+    }
+
+    /// Ask a question that is answered piece by piece, let `see` have every piece, and return what stands at the end of the answer.
+    async fn in_pieces(&self, body: Value, mut see: impl FnMut(&Value)) -> Result<Value> {
+        let mut pieces = Pieces::Http { buf: vec![], stream: Box::pin(self.send(body).await?.bytes_stream()) };
+        while let Some(mut e) = pieces.next().await? {
+            match e["type"].as_str().unwrap_or("") {
+                "response.completed" => return Ok(e["response"].take()),
                 "error" | "response.failed" | "response.incomplete" => {
                     self.told(if e["error"].is_object() { &e } else { &e["response"]["error"] })?;
                     bail!("{}", e.to_string().chars().take(300).collect::<String>());
@@ -1126,6 +1153,31 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         let sent = std::mem::take(&mut *sent.lock().unwrap());
         (out, sent, ledger.worth())
+    }
+
+    #[tokio::test]
+    async fn the_plan_is_asked_in_its_own_form_whether_enough_was_said() {
+        let sent = Arc::new(Mutex::new(vec![]));
+        let s = sent.clone();
+        let url = server(move |r| {
+            s.lock().unwrap().push(serde_json::from_str::<Value>(r.split_once("\r\n\r\n").unwrap().1).unwrap());
+            let all = [
+                json!({"type": "response.output_text.delta", "delta": "能"}),
+                json!({"type": "response.completed", "response": {"service_tier": "default", "output": [], "usage": {"input_tokens": 1000, "output_tokens": 0}}}),
+            ];
+            (200, all.iter().map(|e| format!("event: x\ndata: {e}\n\n")).collect())
+        })
+        .await;
+        let (plan, dir) = signed_in("clear", 3600, "");
+        let provider = Provider { url, ..Provider::default() };
+        let ledger = Ledger::open(&dir.join("costs.jsonl"), Budget::default(), provider.price.clone()).unwrap().on_plan(true);
+        let vision = Vision { http: client().unwrap(), auth: Auth::Plan(plan), provider, quality: 85, prompts: Arc::default(), case: Case::default(), line: None };
+        assert_eq!(vision.clear("打开记事本", ledger.hold("gpt-6.1-terra", "", 0).unwrap()).await, Ok(true));
+        assert!(ledger.spent().0 == 0.0 && (ledger.worth() - 0.001).abs() < 1e-9);
+        let b = &sent.lock().unwrap()[0];
+        assert_eq!((&b["stream"], &b["store"], &b["input"][0]["role"], &b["input"][0]["content"]), (&json!(true), &json!(false), &json!("user"), &json!("听到的：打开记事本")));
+        assert!(b.get("max_output_tokens").is_none() && b.get("tools").is_none(), "{b}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn a_click() -> (u16, String) {

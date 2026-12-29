@@ -206,8 +206,10 @@ pub struct Plan {
     renewing: tokio::sync::Mutex<Option<Instant>>,
     /// Why no more requests are sent.
     stop: Mutex<Option<String>>,
-    /// The server did not want to hear about a faster tier.
+    /// The server did not want to hear about a faster tier. From then on it is not asked for any more.
     plain: AtomicBool,
+    /// What it said about that, until somebody has written it down.
+    slowed: Mutex<Option<String>>,
 }
 
 impl Plan {
@@ -223,7 +225,7 @@ impl Plan {
 
     fn with(store: Store, saved: Saved) -> Result<Arc<Self>> {
         let (renewing, stop) = (tokio::sync::Mutex::new(None), Mutex::new(None));
-        Ok(Arc::new(Self { http: http()?, renew_at: TOKEN.into(), store, saved: Mutex::new(saved), renewing, stop, plain: AtomicBool::new(false) }))
+        Ok(Arc::new(Self { http: http()?, renew_at: TOKEN.into(), store, saved: Mutex::new(saved), renewing, stop, plain: AtomicBool::new(false), slowed: Mutex::new(None) }))
     }
 
     /// The header for the next request. Renews the token early and in the background, so that no request has to wait for it.
@@ -308,18 +310,22 @@ impl Plan {
         *self.stop.lock().unwrap() = None;
     }
 
-    /// The same request in the form the plan takes: no plain text as input, functions only in a group, `priority` for the fast tier.
+    /// The same request in the form the plan takes: no plain text as input, no limit for the answer, functions only in a group, `priority` for the
+    /// fast tier.
     /// Err: nothing more is to be sent, and why.
     pub fn fit(&self, body: &mut Value) -> Result<()> {
         if let Some(why) = self.stopped() {
             bail!(why);
         }
         let b = body.as_object_mut().context("请求格式错误")?;
-        if let Some(text) = b["input"].as_str() {
-            b["input"] = json!([{"role": "user", "content": text}]);
+        if let Some(text) = b.get("input").and_then(Value::as_str) {
+            let text = json!([{"role": "user", "content": text}]);
+            b.insert("input".into(), text);
         }
-        let all = b["tools"].take();
-        b["tools"] = json!([{"type": "namespace", "name": "pc", "description": "Everything you can do on the user's PC.", "tools": all}]);
+        b.remove("max_output_tokens");
+        if let Some(all) = b.remove("tools") {
+            b.insert("tools".into(), json!([{"type": "namespace", "name": "pc", "description": "Everything you can do on the user's PC.", "tools": all}]));
+        }
         let fast = b.remove("service_tier").is_some_and(|t| t == "fast" || t == "priority");
         if fast && !self.plain.load(Relaxed) {
             b.insert("service_tier".into(), json!("priority"));
@@ -332,11 +338,22 @@ impl Plan {
         self.renew(used.to_str().unwrap_or("").trim_start_matches("Bearer ")).await
     }
 
+    fn slow_down(&self, t: &Trouble) {
+        if !self.plain.swap(true, Relaxed) {
+            *self.slowed.lock().unwrap() = Some(format!("{} {}", t.code, self.redact(&t.text)).trim().into());
+        }
+    }
+
+    /// The fast tier has just been refused: what the server said. Told once.
+    pub fn slowed(&self) -> Option<String> {
+        self.slowed.lock().unwrap().take()
+    }
+
     /// An error that came on an open connection. Err if nothing more should be sent.
     pub fn told(&self, error: &Value) -> Result<()> {
         let t = trouble(error);
         if t.param.contains("service_tier") {
-            self.plain.store(true, Relaxed);
+            self.slow_down(&t);
         }
         self.hear(&t.code)
     }
@@ -346,7 +363,7 @@ impl Plan {
         let t = trouble(&serde_json::from_str(answer).unwrap_or(Value::Null));
         self.hear(&t.code)?;
         if status == StatusCode::BAD_REQUEST && t.param.contains("service_tier") {
-            self.plain.store(true, Relaxed);
+            self.slow_down(&t);
             return Ok(body.as_object_mut().is_some_and(|b| b.remove("service_tier").is_some()));
         }
         if status == StatusCode::UNAUTHORIZED {
@@ -867,6 +884,22 @@ pub mod tests {
         let page = ask("/auth/callback?code=c1&state=s1&client_id=oaiapp_1").await.unwrap().text().await.unwrap();
         assert!(page.contains("登录成功") && !page.contains("c1"));
         assert_eq!(wait.await.unwrap().unwrap(), ("c1".into(), "oaiapp_1".into()));
+    }
+
+    #[tokio::test]
+    async fn a_refused_fast_tier_is_told_once() {
+        let (plan, dir) = signed_in("slowed", 3600, "");
+        let mut b = json!({"service_tier": "fast"});
+        plan.fit(&mut b).unwrap();
+        assert!(b["service_tier"] == "priority" && plan.slowed().is_none());
+        let error = json!({"code": "unsupported", "param": "service_tier", "message": "not on this plan"});
+        let (used, no) = (bearer("old").unwrap(), json!({"error": error}).to_string());
+        assert!(plan.refused(StatusCode::BAD_REQUEST, &no, &mut b, &used, &mut false).await.unwrap() && b.get("service_tier").is_none());
+        assert_eq!(plan.slowed().as_deref(), Some("unsupported not on this plan"));
+        // the same again on the open connection is nothing new
+        plan.told(&error).unwrap();
+        assert_eq!(plan.slowed(), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

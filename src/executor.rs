@@ -480,8 +480,9 @@ impl Executor {
         self.grip.home = self.lease.home().unwrap_or_default();
         self.last_press = Instant::now();
         self.tip.press();
-        (self.grip.button, self.grip.moves, self.grip.way) = (Some(b), 0, (0.0, 0.0));
+        // if Windows refuses it nothing is held, and nothing has to be let go
         Self::sent(self.body.button(b, true))?;
+        (self.grip.button, self.grip.moves, self.grip.way) = (Some(b), 0, (0.0, 0.0));
         self.pass(gen_, Instant::now() + TAKE)
     }
 
@@ -1188,6 +1189,20 @@ mod tests {
         let e = std::mem::take(&mut *s.events.lock().unwrap());
         let e = buttons_and_keys(&e);
         assert_eq!(e[e.len() - 2..], ["Left up", "key 0x57 false"], "{e:?}");
+    }
+
+    #[test]
+    fn a_button_that_windows_refused_is_not_held() {
+        let r = rig(Speed::Fast);
+        assert_eq!(r.go(Action::Move { x: 100, y: 100 }), FINE);
+        r.events();
+        r.s.refuse.store(true, Ordering::Relaxed);
+        assert_eq!(r.go(hold("mouse_left")), Kind::Failed(REFUSED));
+        assert!(r.lease.home().is_none(), "the pointer is the user's again");
+        // and it can be held once Windows takes it
+        r.s.refuse.store(false, Ordering::Relaxed);
+        assert_eq!(r.go(hold("mouse_left")), FINE);
+        assert_eq!(r.go(Action::Release), FINE);
     }
 
     #[test]

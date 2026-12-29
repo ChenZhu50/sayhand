@@ -99,7 +99,7 @@ pub fn complain(what: &str) {
 /// Opens in the browser of the user. The page only names what it wants, it cannot name an address.
 pub fn show(what: &str) {
     let url = match what {
-        "privacy" => t(concat!("https://github.com/Lenfaa/sayhand", "/blob/main/README.zh-CN.md#%E9%9A%90%E7%A7%81"), concat!("https://github.com/Lenfaa/sayhand", "/blob/main/README.md#privacy")),
+        "privacy" => t(concat!("https://github.com/Lenfaa/SayHand", "/blob/main/README.zh-CN.md#%E9%9A%90%E7%A7%81"), concat!("https://github.com/Lenfaa/SayHand", "/blob/main/README.md#privacy")),
         "key-deepseek" => "https://platform.deepseek.com/api_keys",
         "key-api" => "https://platform.openai.com/api-keys",
         "pay-deepseek" => "https://platform.deepseek.com/top_up",

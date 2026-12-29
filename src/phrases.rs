@@ -53,10 +53,17 @@ pub fn is_tail(words: &str) -> bool {
 const CUES: [&str; 15] =
     ["不对", "不是", "错了", "算了", "等等", "等一下", "等下", "先别", "别点", "别动", "停一下", "停下", "取消", "不要", "说错"];
 
+/// The cue that stands there is only part of a question: 是不是, 对不对, 要不要, or 不是……吗.
+fn only_asks(heard: &str, at: usize, cue: &str) -> bool {
+    let twice = matches!(cue, "不是" | "不对" | "不要") && cue.chars().last().is_some_and(|c| heard[..at].ends_with(c));
+    let part = heard[at..].split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+    twice || cue == "不是" && part.ends_with(['吗', '嘛'])
+}
+
 /// Did the newest `added` bytes of `heard` complete a phrase that may turn the request around?
 pub fn turned_around(heard: &str, added: usize) -> bool {
     let old = heard.len() - added;
-    CUES.iter().any(|c| heard.rfind(c).is_some_and(|p| p + c.len() > old))
+    CUES.iter().any(|c| heard.match_indices(c).any(|(p, _)| p + c.len() > old && !only_asks(heard, p, c)))
 }
 
 #[cfg(test)]
@@ -102,5 +109,13 @@ mod tests {
         assert!(turned_around(h, "对".len()));
         assert!(!turned_around("打开记事本，哦不对，打开", "打开".len()), "already handled");
         assert!(!turned_around("打开记事本", "本".len()));
+        let all = |s: &str| turned_around(s, s.len());
+        for s in ["帮我看看这个是不是对的", "这样对不对", "要不要先保存", "右上角不是有个按钮吗？点一下"] {
+            assert!(!all(s), "{s}");
+        }
+        for s in ["不是", "打开记事本，不是，打开计算器可以吗", "不是这个", "打开记事本不是计算器", "是不是这个？不对，是那个", "不要点那个", "我要，不要点那个"] {
+            assert!(all(s), "{s}");
+        }
+        assert!(!turned_around("这个是不是", "是".len()), "it arrives in pieces");
     }
 }

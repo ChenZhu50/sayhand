@@ -335,3 +335,28 @@ async fn the_log_tells_the_same_about_typed_words() {
     let first = lines(&r, "first_act");
     assert!(first.len() == 1 && first[0]["id"] == id && first[0]["questions"] == 1 && first[0]["total_ms"].is_i64(), "{first:?}");
 }
+
+#[tokio::test]
+async fn a_place_that_is_not_on_the_picture_is_not_pressed_at_its_edge() {
+    let mut r = alone("beside");
+    let mut asked = r.on_a_line(rules(vec![("点一下设置", vec![("click", json!({"x": 5000, "y": 100}))]), ("", vec![click(100)]), ("", vec![("done", json!({}))])])).await;
+    r.a.cfg.model.max_parallel = 1;
+    r.hear("点一下设置", 0.9, 0.9);
+    let did = r.until("the end", |r| r.a.task.finished.is_some()).await;
+    assert!(did.len() == 1 && did[0].starts_with("click(") && !did[0].contains("1919"), "{did:?}");
+    let all = all_of(&mut asked);
+    let told = outputs(&all[1]);
+    assert!(told.len() == 1 && told[0].starts_with("not carried out: there is no such place on the picture: (5000, 100); it is "), "{told:?}");
+    assert_eq!(lines(&r, "beside_the_picture").len(), 1);
+    // the pointer does not even go there, and a later step of the same answer is sent back as well
+    let mut r = alone("beside-later");
+    r.hear("点一下设置", 0.9, 0.9);
+    let id = r.flight();
+    r.a.on_model(id, (1920, 1080), ModelEv::Aim { x: -40, y: 100 });
+    assert!(r.a.acting.is_none());
+    r.reply(id, Action::Click { x: 1920, y: 1080 });
+    r.reply(id, Action::Drag { x: 100, y: 100, to: (100, 1300) });
+    r.reply(id, Action::Click { x: 300, y: 300 });
+    let a = r.a.acting.as_ref().unwrap();
+    assert!(a.queue.is_empty() && a.closed && r.presses() == ["click(1919, 1079)"], "the edge itself is a place like any other");
+}

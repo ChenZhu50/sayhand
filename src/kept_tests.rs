@@ -64,7 +64,7 @@ async fn preferences_are_told_once_and_again_when_they_change() {
     let click = |x: i32| vec![("click", json!({"x": x, "y": 20}))];
     let mut q = r.on_a_line(rules(vec![("算一加一", click(10)), ("", click(30)), ("", click(50)), ("", click(70))])).await;
     r.hear("算一加一", 0.9, 0.9);
-    r.until("the first step", |r| r.a.task.steps.len() == 1 && r.asked() == Some("next step")).await;
+    r.until("the first step", |r| r.a.task.steps.len() == 1).await;
     let first = texts(&q.recv().await.unwrap());
     assert!(first.starts_with("The user's own preferences, for everything you do:\n- 少说话\n- 以后别开 Edge\n"), "{first}");
     let second = q.recv().await.unwrap();

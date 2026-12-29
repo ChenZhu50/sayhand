@@ -1,5 +1,5 @@
 //! The main loop between speech input, the model and the executor. Single-threaded state; everything else sends it events.
-use crate::action::{ACT, Action, Pen, WaitFor, aside, draws, ends_the_answer, fields};
+use crate::action::{ACT, Action, Pen, WaitFor, aside, beside, draws, ends_the_answer, fields};
 use crate::audio::{self, AudioEv, Source};
 use crate::capture;
 use crate::config::{Config, at};
@@ -148,6 +148,8 @@ const LATE: Duration = Duration::from_millis(500);
 const DRIFTED: &str = "; the target area had changed since your screenshot";
 /// The result of a step that was written in a way the program does not know begins with this, and shows so much of it.
 const UNREAD: &str = "not carried out: the program cannot read it";
+/// The place it is to go to does not exist. At the edge, where it was moved to at first, there may be something else to press.
+const BESIDE: &str = "not carried out: there is no such place on the picture";
 const UNREAD_SHOWN: usize = 300;
 /// The ways in which the user stops a task.
 const SAID_STOP: &str = "用户要求停止";
@@ -2173,8 +2175,12 @@ impl Agent {
             let mut all: Vec<(&str, &str)> = steps.filter(|s| !s.aside()).map(|s| (s.text.split('(').next().unwrap_or(""), s.result.as_str())).collect();
             all.extend(self.fates.iter().filter(|f| f.1 == *id).map(|f| (f.2.as_str(), f.3.as_str())));
             let asked = h.calls.iter().filter(|c| c.0 == *id && !aside(&c.1)).count();
-            let unread = all.iter().any(|a| a.1.starts_with(UNREAD));
-            let left = if unread { "not carried out: it came after what could not be read" } else { "not carried out: something else came first" };
+            let first = |what: &str| all.iter().any(|a| a.1.starts_with(what));
+            let left = match () {
+                _ if first(UNREAD) => "not carried out: it came after what could not be read",
+                _ if first(BESIDE) => "not carried out: it came after what could not be done",
+                _ => "not carried out: something else came first",
+            };
             let text = match (all.as_slice(), asked) {
                 ([], 0) => if h.void { left } else { "ok" }.into(),
                 ([], _) => if matches!(name.as_str(), "wait" | "done" | "look_closer") { "ok" } else { left }.into(),
@@ -2509,10 +2515,19 @@ impl Agent {
         match e {
             ModelEv::Aim { x, y } => {
                 f.got = true;
-                if !only_marks && mine && self.marking.is_none() && self.claim(id) {
+                if !only_marks && !beside((x, y), size) && mine && self.marking.is_none() && self.claim(id) {
                     let a = self.acting.as_ref().expect("claimed");
                     let (x, y) = frame.to_desktop(x, y, size);
                     let _ = self.jobs.send(Job::Aim { gen_: a.generation, x, y, basis: a.basis.clone() });
+                }
+            }
+            ModelEv::Call { action, call, .. } if !only_marks && let Some(p) = action.beside(size) => {
+                f.got = true;
+                self.log.ev("beside_the_picture", json!({"id": id, "ms": ms, "action": action.name(), "at": [p.0, p.1], "size": [size.0, size.1]}));
+                if !f.quick && self.acting.as_ref().is_none_or(|a| a.flight == id) {
+                    (f.won, f.misread) = (true, true);
+                    say!("→ 坐标不在画面内，已退回模型重写");
+                    self.send_back(id, &action.name(), format!("{BESIDE}: ({}, {}); it is {}x{}", p.0, p.1, size.0, size.1), call);
                 }
             }
             ModelEv::Coming => f.alive = Instant::now(),
@@ -2764,7 +2779,11 @@ impl Agent {
     fn cannot_read(&mut self, flight: u64, name: &str, written: &str, call: String) {
         let how = self.vision.how_to_write(name);
         say!("→ 无效步骤{}，已退回模型重写", if name.is_empty() || name == ACT { String::new() } else { format!(" {name}") });
-        let result = format!("{UNREAD}: {} — {how}", clip(written, UNREAD_SHOWN));
+        self.send_back(flight, name, format!("{UNREAD}: {} — {how}", clip(written, UNREAD_SHOWN)), call);
+    }
+
+    /// This step cannot be done as it is written. The model hears why, and what came after it is left.
+    fn send_back(&mut self, flight: u64, name: &str, result: String, call: String) {
         self.counter += 1;
         // the call is left out here, for its result comes from `fates`
         self.task.steps.push(Step { flight, private: true, mark: true, ..Step::plain(self.counter as usize, &format!("{name}(?)"), "", &result) });
@@ -3749,6 +3768,10 @@ impl Agent {
     fn on_tick(&mut self) {
         let now = Instant::now();
         self.show(now);
+        if let Some(why) = self.vision.auth.plan().and_then(|p| p.slowed()) {
+            self.log.ev("fast_refused", json!({"why": why}));
+            say!("ChatGPT 订阅拒绝了“快速”，这次运行改用普通速度：{why}");
+        }
         self.work_in();
         if let Some(d) = self.store.latest().map(|f| f.display).filter(|&d| d != self.display) {
             self.on_display(d);

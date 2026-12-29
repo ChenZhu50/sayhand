@@ -163,6 +163,10 @@ pub fn how_to_write(name: &str, tools: &Value) -> String {
 /// Longer waits are for `wait`, which looks at the screen meanwhile.
 const LONGEST_PAUSE: u64 = 60_000;
 
+pub fn beside(p: (i32, i32), (w, h): (u32, u32)) -> bool {
+    p.0 < 0 || p.1 < 0 || p.0 > w as i32 || p.1 > h as i32
+}
+
 impl Action {
     /// Build the action once every field it needs is complete; `note` may still be on its way.
     pub fn from_fields(name: &str, f: &Map<String, Value>) -> Option<Self> {
@@ -295,6 +299,11 @@ impl Action {
     pub fn places(&self) -> impl Iterator<Item = (i32, i32)> {
         let to = if let Self::Drag { to, .. } = self { Some(*to) } else { None };
         self.point().into_iter().chain(to)
+    }
+
+    /// The first place it goes to that is not on a picture of this size. The edge itself is still on it.
+    pub fn beside(&self, size: (u32, u32)) -> Option<(i32, i32)> {
+        self.places().find(|p| beside(*p, size))
     }
 
     /// The same step with its points put somewhere else.
