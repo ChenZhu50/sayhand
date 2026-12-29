@@ -40,6 +40,7 @@ mod kept;
 use kept::Kept;
 #[path = "open_mic.rs"]
 mod open_mic;
+use open_mic::SoFar;
 pub use open_mic::Meant;
 #[path = "forethought.rs"]
 mod forethought;
@@ -56,8 +57,7 @@ const SECOND_LOOK: Duration = Duration::from_millis(800);
 const PHRASE_SETTLED: Duration = Duration::from_millis(450);
 const DONE_CLEAR: Duration = Duration::from_secs(3);
 /// But whoever has had a page opened reads it first and then goes on. So for this long after the last word, the last touch of the user and the
-/// end itself the task stands by, and what is said goes to the model as if it were not over yet.
-const STANDS_BY: Duration = Duration::from_secs(60);
+/// end itself (`stand_by_s`) the task stands by, and what is said goes to the model as if it were not over yet.
 /// Why a task goes: it was over; or what was said was never meant for us.
 const WAS_OVER: &str = "完成";
 const NOT_FOR_US: &str = "非指令";
@@ -79,6 +79,8 @@ const CLICKED: &str = "user clicked";
 const LOST: &str = "target lost";
 /// Live saw something on the screen while nobody spoke.
 const WATCHED: &str = "watched";
+/// The model wants to wait for the user, who has said all of it and waits for the model.
+const STOPS_SHORT: &str = "stops short";
 /// The user had taken over and has let go of mouse and keyboard again.
 const HANDS_OFF: &str = "hands off";
 /// When Live calls this soon after the last word, it is about the words, otherwise about what it sees.
@@ -193,7 +195,9 @@ pub enum Ev {
     /// What was said while the key was held, or what to tell the user instead; and the recording if it could not be written down.
     Written(u64, Result<String, String>, Unwritten),
     /// What has been said so far; the key is still held.
-    SoFar(u64, String),
+    SoFar(u64, SoFar),
+    /// Whether somebody is speaking while the key is held, or what they said is not written down yet.
+    Speaks(u64, bool),
     /// Whether so many bytes of that are enough to begin with.
     Clear(u64, usize, Result<bool, String>),
     /// Whether what was said into the open microphone is meant for us.
@@ -229,6 +233,8 @@ struct Step {
     unmoved: bool,
     /// What it pressed, in the model's words.
     what: Option<String>,
+    /// And whether that is small, so that it may well have been missed.
+    small: bool,
     /// All of what it noted or answered.
     words: Option<String>,
     /// What was to be done to the computer, with the places on the virtual desktop. `text` has them as they are on the picture that is
@@ -259,7 +265,7 @@ impl Step {
     }
 
     fn plain(id: usize, text: &str, label: &str, result: &str) -> Self {
-        Self { id, flight: 0, text: text.into(), label: label.into(), private: false, mark: false, made: None, result: result.into(), call: String::new(), point: None, unmoved: false, what: None, words: None, acts: vec![], theirs: None }
+        Self { id, flight: 0, text: text.into(), label: label.into(), private: false, mark: false, made: None, result: result.into(), call: String::new(), point: None, unmoved: false, what: None, small: false, words: None, acts: vec![], theirs: None }
     }
 
     /// From now on it is told with the places as they are on this picture.
@@ -363,6 +369,10 @@ struct Task {
     wrote: bool,
     /// So much of what was heard has led to a step or an answer.
     led: usize,
+    /// So much of it was known to an answer that is there by now, whatever that has made of it.
+    read: usize,
+    /// So much of it had been heard when the model wanted to wait for the user although nothing had come of the words, and was asked again.
+    pressed: usize,
     /// Finding out or planning comes before the next step.
     think: bool,
     /// For so much of what was heard it has been asked whether it needs that.
@@ -379,9 +389,9 @@ struct Task {
     again: Option<Instant>,
     /// The newest answer that wanted to press something was sent back because its target had changed.
     sent_back: bool,
-    /// The user's words come as whole sentences.
+    /// The newest words are a whole sentence: they were typed, or the key was let go after them.
     whole: bool,
-    /// But of the newest one only the beginning is known so far.
+    /// Somebody goes on speaking, or more is on its way.
     open: bool,
     /// When the first question of this task was asked, what the model had cost until then, and how many answers there were since.
     begun: Option<(Instant, f64)>,
@@ -431,6 +441,8 @@ impl Task {
             only_looked: 0,
             wrote: false,
             led: 0,
+            read: 0,
+            pressed: 0,
             think: false,
             weighed: 0,
             waiting: None,
@@ -449,10 +461,11 @@ impl Task {
         }
     }
 
-    /// How long ago the newest words came, and whether more of them may follow.
+    /// How long ago the newest words came, and what can be heard now. Only facts: whether more will follow nobody knows, not even from a key that
+    /// is still held.
     fn silence(&self) -> String {
         let ms = self.last_heard.elapsed().as_millis();
-        if self.open { format!("The user is still talking, more will follow. The last of these words came {ms} ms ago") } else if self.whole { format!("That was said completely, {ms} ms ago") } else { format!("Silence since the last word: {ms} ms") }
+        if self.open { format!("The last of these words came {ms} ms ago, and somebody is speaking right now") } else if self.whole { format!("That was said completely, {ms} ms ago") } else { format!("Silence since the last word: {ms} ms") }
     }
 
     /// Whatever is waited for from now on is something else.
@@ -499,6 +512,8 @@ impl Task {
         self.heard.truncate(self.meant);
         self.unseen = None;
         self.led = self.led.min(self.meant);
+        self.read = self.read.min(self.meant);
+        self.pressed = self.pressed.min(self.meant);
         self.judged = self.judged.min(self.meant);
         self.vain.1 = self.vain.1.min(self.meant);
         self.idle = self.idle.map(|(t, read)| (t, read.min(self.meant)));
@@ -509,6 +524,17 @@ impl Task {
     /// Something has already been done about everything that was said.
     fn dealt_with(&self) -> bool {
         self.led > 0 && self.nothing_new(self.since(self.led))
+    }
+
+    /// All that was said has been answered on the screen, and nothing was done since. So the user is looking at that.
+    fn answered(&self) -> bool {
+        let last = self.steps.iter().rfind(|s| !s.aside() && s.theirs.is_none()).and_then(|s| s.text.split(['(', ' ']).next());
+        self.dealt_with() && last.is_some_and(|n| ["reply", "ask_confirm", "show_again", "draw", "label", "edit_text", "move_mark", "restyle"].contains(&n))
+    }
+
+    /// Something was said since an answer last knew all the words, while the work was going on.
+    fn spoken_up(&self) -> bool {
+        self.finished.is_none() && self.led > 0 && self.read > 0 && !self.nothing_new(self.since(self.read))
     }
 
     /// These words say nothing that could change what was decided before them: "吧。" after "擦掉". In a dictation every word counts,
@@ -618,8 +644,10 @@ struct Known {
     /// Earlier screens went along.
     back: bool,
     think: bool,
-    /// The user was still talking.
+    /// Somebody was speaking.
     open: bool,
+    /// It was certain that nothing more would follow.
+    whole: bool,
     /// The last step was to wait for something that may not be on the picture yet.
     awaits: bool,
     /// It has been told that the old pictures are about to go.
@@ -781,7 +809,7 @@ fn after_marks(why: &str) -> bool {
 
 /// Follows at once from an answer whose last bytes may still be on their way.
 fn follows(why: &str) -> bool {
-    matches!(why, "next step" | "stale" | "looked back" | "look closer" | "switched" | "no such screen" | "display")
+    matches!(why, STOPS_SHORT | "next step" | "stale" | "looked back" | "look closer" | "switched" | "no such screen" | "display")
 }
 
 /// The picture on which a mark was put where it is.
@@ -902,6 +930,8 @@ pub struct Agent {
     live_decisions: live_decisions::Order,
     /// Presses of the key to talk with whose words have not been passed on yet.
     talks: VecDeque<Talk>,
+    /// Where the taskbar is on the display with this point.
+    taskbar: fn((i32, i32)) -> Option<[i32; 4]>,
     /// The last recording that could not be written down.
     unwritten: Unwritten,
     /// What the user has typed so far.
@@ -1060,6 +1090,8 @@ impl Agent {
         let now = Instant::now();
         let snaps = Snaps::start(&p.cfg.log);
         let Parts { cfg, view, log, ledger, vision, store, pages, generation, next, tip, jobs, tx, ink, opts, hearing, memory } = p;
+        // tests and films must not depend on this computer
+        let taskbar = if opts.sim.is_some() || cfg!(test) { |_| None } else { displays::taskbar };
         // tests must not depend on what the user is doing meanwhile
         let drags: fn() -> bool = if opts.sim.is_some() || cfg!(test) { || false } else { || crate::input::real_buttons_held(&[]) };
         let (practice, off) = (!opts.execute && opts.sim.is_none(), !opts.autostart);
@@ -1085,6 +1117,7 @@ impl Agent {
             hearing,
             live_decisions: Default::default(),
             talks: VecDeque::new(),
+            taskbar,
             unwritten: None,
             typing: String::new(),
             put_off: None,
@@ -1273,7 +1306,8 @@ impl Agent {
             Ev::Audio(e) => self.on_audio(e),
             Ev::Track(n) => self.on_track(n),
             Ev::Written(id, words, left) => self.on_written(id, words, left),
-            Ev::SoFar(id, words) => self.on_so_far(id, words),
+            Ev::SoFar(id, s) => self.on_so_far(id, s),
+            Ev::Speaks(id, more) => self.on_speaks(id, more),
             Ev::Clear(id, len, clear) => self.on_clear(id, len, clear),
             Ev::Meant(m) => self.on_meant(m),
             Ev::Weighed(w) => self.on_weighed(w),
@@ -1405,10 +1439,15 @@ impl Agent {
         self.task.engaged && self.task.finished.is_none() && self.task.talked != SHUT && self.begun()
     }
 
+    /// So long a task stands by once it is done.
+    fn standby(&self) -> Duration {
+        Duration::from_secs(self.cfg.session.stand_by_s)
+    }
+
     /// Our pointer waits where it did something last, also for a while after the end: one small thing often follows the other, and between them
     /// it does not matter who judges what is said, or that half a sentence led to nothing. But only work brings it out.
     fn pointer_stays(&self, bar: Option<&Bar>) -> bool {
-        let lately = [self.task.finished, self.was_done].iter().flatten().any(|t| t.elapsed() < STANDS_BY);
+        let lately = [self.task.finished, self.was_done].iter().flatten().any(|t| t.elapsed() < self.standby());
         self.under_way() || self.stays && (lately || bar.is_some_and(|b| b.stop))
     }
 
@@ -1893,7 +1932,7 @@ impl Agent {
         (self.task.addressed, self.stopped) = (addressed, false);
         let (id, spent) = (self.next_id(), self.ledger.model());
         self.task.begun.get_or_insert((now, spent));
-        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, awaits: false, clearing: false, preferences: self.preferences(), asked: now };
+        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, whole: self.task.whole, awaits: false, clearing: false, preferences: self.preferences(), asked: now };
         let basis = Basis { frame, foreground: self.foreground(), marks: self.ink.watch.rev(), insist: false };
         self.flights.insert(id, Flight::new(LIVE_APP, basis, known, true, None));
         let size = (1920, 1080);
@@ -2101,7 +2140,7 @@ impl Agent {
         let told = self.head.as_ref().is_some_and(|h| h.known.clearing);
         let clearing = !told && !looks && self.head.as_ref().is_some_and(|h| h.tokens > full);
         let awaits = why == "next step" && self.task.steps.last().is_some_and(|s| s.text == Action::Wait { on: WaitFor::Screen }.describe());
-        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: !small || self.cfg.provider.small_height == FULL, page: self.pages.newest(), back: !back.is_empty(), think, open: self.task.open, awaits, clearing: told || clearing, preferences: self.preferences(), asked: self.looked };
+        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: !small || self.cfg.provider.small_height == FULL, page: self.pages.newest(), back: !back.is_empty(), think, open: self.task.open, whole: self.task.whole, awaits, clearing: told || clearing, preferences: self.preferences(), asked: self.looked };
         self.log.ev("ask", json!({"id": id, "why": why, "heard": self.task.heard.chars().count(), "images": images, "height": size.1, "parts": views.iter().map(|v| v.area).collect::<Vec<_>>(), "film": film.as_ref().map(|f| json!({"looks": f.looks, "size": f.size, "ms": took})), "screen": frame.display + 1, "think": think,
             "line": conn, "from": self.head.as_ref().map(|h| h.flight), "tokens": self.head.as_ref().map(|h| h.tokens)}));
         let layout = displays::layout(&self.view.displays(), frame.display);
@@ -2114,6 +2153,10 @@ impl Agent {
             None => self.preferences_text() + &self.task.prompt(&layout, &self.ink.watch.seen()) + &self.earlier() + &self.records_text() + &self.pages.list(&frame, 0),
         };
         text += &(self.murmur() + &self.marks_text(&frame, size));
+        let cross = self.doubtful(&frame).filter(|_| !looks);
+        if cross.is_some() {
+            text += &format!("\n{}", self.vision.prompts.note("crossed", &[]));
+        }
         text += &self.notes(why, think, clearing);
         text += &self.state(&frame, size);
         let link = conn.map(|conn| Link {
@@ -2126,7 +2169,7 @@ impl Agent {
             // nothing goes on from an answer, so nothing else would ever end it
             self.filmed = None;
         }
-        let ask = Ask { frame: Some(frame), back, text, marks: (false, false), views, film, think, size, scale, link, open: self.task.open, plain: false };
+        let ask = Ask { frame: Some(frame), cross, back, text, marks: (false, false), views, film, think, size, scale, link, open: self.task.open, plain: false };
         // what is asked while the user still talks waits for a word of its own
         let twin = self.cfg.provider.twice && !looks && !ask.open && !matches!(why, "hedge" | AFRESH | AHEAD) && self.unheard == 0;
         if let Some(hold) = twin.then(|| self.ledger.hold(&self.cfg.provider.model, &self.cfg.provider.tier, images)).flatten() {
@@ -2258,6 +2301,32 @@ impl Agent {
         views
     }
 
+    /// Where on this picture the newest answer has pressed last, if it may have missed: nothing has happened since, or what it was after is
+    /// small. Whoever hit what they wanted needs no mark there, and it would only hide something.
+    fn doubtful(&self, frame: &Frame) -> Option<(i32, i32)> {
+        if !self.cfg.provider.red_cross {
+            return None;
+        }
+        let mut still = true;
+        for s in self.task.steps.iter().rev().filter(|s| !s.mark && !s.aside()) {
+            if self.head.as_ref().is_some_and(|h| h.flight != s.flight) || !s.result.starts_with(DONE) {
+                return None;
+            }
+            let Some((x, y)) = s.point.filter(|_| s.acts.iter().any(Action::presses)) else {
+                // what comes after the press may only have waited for it
+                still &= s.unmoved;
+                match s.acts.first() {
+                    Some(Action::Pause { .. } | Action::Wait { .. }) => continue,
+                    _ => return None,
+                }
+            };
+            let on = (x - frame.x, y - frame.y);
+            let there = on.0 >= 0 && on.1 >= 0 && on.0 < frame.w as i32 && on.1 < frame.h as i32;
+            return Some(on).filter(|_| there && (s.small || s.unmoved && still));
+        }
+        None
+    }
+
     /// How the place has looked that the newest answer wanted to watch: since its picture if it did something, for what came of that is what
     /// counts then, and otherwise as far back as is remembered.
     fn film(&self, frame: &Frame, sent: (u32, u32)) -> Option<crops::Strip> {
@@ -2282,6 +2351,8 @@ impl Agent {
             note("just_done", &[("seconds", t.elapsed().as_secs())]);
         } else if self.open() && self.task.talked >= Duration::from_secs(self.cfg.live.task_talk_s) / 2 && self.cfg.live.task_talk_s > 0 {
             note("still_open", &[("seconds", self.task.talked.as_secs())]);
+        } else if self.task.spoken_up() && !after_marks(why) && why != STOPS_SHORT {
+            note("spoken_up", &[]);
         } else if self.task.only_looked >= ONLY_LOOKING {
             note("only_looking", &[("answers", self.task.only_looked as u64)]);
         }
@@ -2301,6 +2372,7 @@ impl Agent {
             TIDY => note("tidy", &[]),
             HANDS_OFF => note("hands_off", &[("seconds", self.touch.elapsed().as_secs().max(1))]),
             WATCHED => note("watched", &[]),
+            STOPS_SHORT => note("stops_short", &[("seconds", self.task.last_heard.elapsed().as_secs())]),
             _ => {}
         }
         if think {
@@ -2668,7 +2740,7 @@ impl Agent {
             self.flights.remove(&old);
         }
         let id = self.next_id();
-        let known = Known { task: self.task.id, heard: len, steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, awaits: false, clearing: false, preferences: self.preferences(), asked: Instant::now() };
+        let known = Known { task: self.task.id, heard: len, steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, whole: self.task.whole, awaits: false, clearing: false, preferences: self.preferences(), asked: Instant::now() };
         let basis = Basis { frame, foreground: self.foreground(), marks: seen.rev, insist: false };
         self.log.ev("ask", json!({"id": id, "why": "quick", "heard": self.task.heard.chars().count(), "images": 0}));
         let text = self.preferences_text() + &self.task.quick_prompt() + &Self::quick_marks(&seen);
@@ -2947,11 +3019,17 @@ impl Agent {
                     }
                 }
                 // it waits for the rest of a sentence that is there by now
-                let half = !f.quick && f.known.open && !self.task.open && matches!(f.waits, Some(WaitFor::User));
+                let over = f.known.open && !self.task.open || self.whole() && self.task.whole && !f.known.whole;
+                let half = !f.quick && over && f.waits == Some(WaitFor::User);
+                let short = !f.quick && !f.looks() && self.stops_short(&f.known, f.waits);
                 let waits = f.waits.filter(|_| !half);
-                if self.open_mic() && !self.asks_who_is_meant() && waits == Some(WaitFor::User) && !f.known.open && f.known.heard == self.task.heard.len() {
+                let all = waits == Some(WaitFor::User) && !f.known.open && f.known.heard == self.task.heard.len();
+                if all && (self.open_mic() && !self.asks_who_is_meant() || self.presses_on()) {
                     // it knew that these were all the words, so the silence after them says nothing new
                     self.task.silence_looks = SILENCE_LOOKS;
+                }
+                if !f.quick && !f.known.open && f.known.task == self.task.id && !names.is_empty() && !only_jots && !fruitless {
+                    self.task.read = self.task.read.max(f.known.heard);
                 }
                 if f.abort.is_none() {
                     self.line_failures = 0;
@@ -2970,6 +3048,10 @@ impl Agent {
                 self.flight_over(id, f.why, waits, Some(&f.basis.frame));
                 if let Some((_, why)) = self.held.take() {
                     self.ask(why);
+                } else if short && self.acting.is_none() && self.flights.values().all(|f| f.quick) {
+                    self.task.pressed = self.task.heard.len();
+                    self.log.ev("stops_short", json!({"id": id}));
+                    self.ask(STOPS_SHORT);
                 } else if (only_jots || half) && self.acting.is_none() && self.flights.values().all(|f| f.quick) {
                     // the name comes first, the step with the next answer
                     self.ask("next step");
@@ -3002,6 +3084,21 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// Whoever writes the instructions for this model wants it to be asked again before it leaves the user without an answer.
+    fn presses_on(&self) -> bool {
+        !self.vision.prompts.note("stops_short", &[]).trim().is_empty()
+    }
+
+    /// An answer that knew all the words wants to wait for the user, but they have said what they want, it is not done, and nothing was said
+    /// to them. They would sit before a screen on which nothing happens. So it is asked again, once for these words, and then its word counts.
+    /// Not if the user has called it off; and where others may be talking as well, not about words of which nothing has come.
+    fn stops_short(&self, known: &Known, waits: Option<WaitFor>) -> bool {
+        let t = &self.task;
+        let all = waits == Some(WaitFor::User) && known.task == t.id && t.nothing_new(t.since(known.heard)) && !known.open && !self.speaking();
+        let free = t.finished.is_none() && !t.lasting && !t.step && self.paused.is_none() && self.confirm.is_none();
+        all && free && !t.nothing_new(t.since(t.pressed)) && (self.whole() || t.dealt_with()) && !t.answered() && !phrases::calls_off(&t.heard) && self.presses_on()
     }
 
     /// What is still there of the conversation is not certain, so the next question tells everything again.
@@ -3567,6 +3664,10 @@ impl Agent {
     fn announce(&self) {
         let Some(a) = &self.acting else { return };
         let q = a.queue.front().map(|q| &q.action);
+        // the user has said something new, and all that is left of this answer is to let time go by
+        let through = a.closed || !self.flights.contains_key(&a.flight);
+        let idle = through && a.queue.iter().all(|q| matches!(q.action, Action::Pause { .. } | Action::Wait { .. }));
+        self.next.spoken(idle && !self.task.nothing_new(self.task.since(self.task.led)));
         let again = q.and_then(Action::point).is_some_and(|p| a.pressed.iter().any(|&o| close_by(o, p)));
         if q.is_none() && (a.closed || !self.flights.contains_key(&a.flight)) {
             return self.next.none_comes();
@@ -3620,7 +3721,7 @@ impl Agent {
         a.idle = None;
         let job = Job::Do { gen_: a.generation, step: id, action: action.clone(), basis: a.basis.clone(), follows: row };
         a.pressed.extend(point);
-        self.task.steps.push(Step { flight, point, call, what: target.map(|t| clip(&t.what, WHAT)), private: action.private(), acts: vec![action.clone()], ..Step::plain(id, &action.describe(), &action.label(), STARTED) });
+        self.task.steps.push(Step { flight, point, call, small: target.as_ref().is_some_and(|t| t.small), what: target.map(|t| clip(&t.what, WHAT)), private: action.private(), acts: vec![action.clone()], ..Step::plain(id, &action.describe(), &action.label(), STARTED) });
         self.announce();
         let _ = self.jobs.send(job);
         self.note_begun(id, flight, &action);
@@ -3664,7 +3765,12 @@ impl Agent {
             Kind::Aborted { typed } => format!("stopped after {typed} characters{by}"),
             Kind::Failed((why, _)) => format!("failed: {why}"),
         };
-        st.unmoved = o.kind == Kind::Done { changed: false } && ["click(", "double_click(", "right_click("].iter().any(|k| st.text.starts_with(k));
+        st.unmoved = o.kind == Kind::Done { changed: false } && ["click(", "double_click(", "right_click(", "wait(", "pause("].iter().any(|k| st.text.starts_with(k));
+        // that much is known without looking: the taskbar has a place of its own
+        let bar = st.what.as_ref().is_some_and(|w| w.contains("任务栏") || w.to_lowercase().contains("taskbar"));
+        if let Some(side) = st.point.filter(|_| bar && st.result.starts_with(DONE) && !self.practice).and_then(|p| displays::beside((self.taskbar)(p)?, p)) {
+            st.result += &format!("; this place is not on the taskbar but {side} it");
+        }
         let text = st.acts.first().map_or_else(|| st.text.clone(), Action::describe);
         let point = st.point;
         let shown = if st.private { self.log.private_step(&text) } else { json!(text) };
@@ -4117,7 +4223,7 @@ impl Agent {
         }
         let since = now - self.task.last_heard;
         // whoever is speaking has not paused, although the words are not here yet
-        let quiet = if self.coming { Duration::ZERO } else { since };
+        let quiet = if self.speaking() { Duration::ZERO } else { since };
         // but nobody has to wait for more once the user has said "stop"
         let stops = self.coming && self.confirm.is_none() && phrases::is_stop(&self.task.utterance);
         if !self.task.phrase_checked && if stops { since } else { quiet } >= PHRASE_SETTLED {
@@ -4149,6 +4255,7 @@ impl Agent {
             }
         }
         self.stops_while_talking(now);
+        self.alone(now);
         self.closes_by_itself(now);
         if self.held.is_some_and(|(t, _)| now > t + TAIL_WAIT) && let Some((_, why)) = self.held {
             self.ask(why);
@@ -4201,7 +4308,7 @@ impl Agent {
         // so long nothing has been going on since the end. Marks may keep the task even then, but what is said is for Live to judge again
         let since = self.task.finished.map_or(Duration::ZERO, |t| t.elapsed().min(quiet));
         let idle = self.task.idle.is_some_and(|i| i.0.elapsed() > IDLE_MOST);
-        if self.stands_by() && (idle || since.min(self.touch.elapsed()) > STANDS_BY) {
+        if self.stands_by() && (idle || since.min(self.touch.elapsed()) > self.standby()) {
             self.task.vain.0 = IN_VAIN;
         }
         let gone = !self.stands_by() && since > DONE_CLEAR;

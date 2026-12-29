@@ -142,7 +142,7 @@ async fn nobody_has_paused_while_somebody_speaks() {
     let mut r = open("open-more");
     r.a.cfg.live.ask_every_ms = 0;
     r.said("帮我在那个", 900, true);
-    assert!(r.log().contains("still talking"), "{}", r.log());
+    assert!(r.log().contains("somebody is speaking right now"), "{}", r.log());
     r.verdict(0.99, false);
     for _ in 0..3 {
         r.a.on_tick();
@@ -214,6 +214,27 @@ async fn a_plan_comes_first_where_one_is_needed() {
     r.done(true);
     r.a.ask("next step");
     assert!(!thinks(&r).is_empty() && thinks(&r).iter().all(|t| *t == (true, false)), "{:?}", thinks(&r));
+    // more is said before anything has come of it: the plan is still wanted
+    let mut r = open_for("open-plan-more-words", Api::Custom);
+    r.said(LONG, 900, false);
+    hard(&mut r, Ok(true));
+    r.said("要靠窗的。", 900, false);
+    assert!(r.a.task.think && !thinks(&r).is_empty() && thinks(&r).iter().all(|t| t.0), "{:?}", thinks(&r));
+    // it turns around, or is called off: that is another matter
+    r.said("不对，先打开记事本。", 900, false);
+    assert!(thinks(&r).iter().all(|t| !t.0), "{:?}", thinks(&r));
+    assert_eq!(r.a.task.weighed, r.a.task.heard.len(), "and it is asked about all of it");
+    hard(&mut r, Ok(true));
+    r.said("停。", 900, false);
+    assert!(!r.a.task.think && r.a.task.weighed == 0);
+    // a few words more about the same thing are asked about, but not a mere yes
+    let mut r = open_for("open-plan-few-words", Api::Custom);
+    r.said(LONG, 900, false);
+    let at = r.a.task.weighed;
+    r.said("嗯，确认。", 900, false);
+    assert_eq!(r.a.task.weighed, at);
+    r.said("要靠窗的。", 900, false);
+    assert_eq!(r.a.task.weighed, r.a.task.heard.len());
     // it needs none, or nobody knows: nothing changes
     for (n, no) in [Ok(false), Err("too late".into())].into_iter().enumerate() {
         let mut r = open_for(&format!("open-no-plan-{n}"), Api::OpenAi);

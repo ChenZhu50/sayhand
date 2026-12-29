@@ -7,8 +7,10 @@ For the user's own AI or agent: read this first, then edit `settings.toml` in th
 1. Ask the user what they want to achieve. Do not change many things at once.
 2. Change only the line in question and keep all others, with their comments. If a setting is not in the file, add it under its `[...]` section.
 3. A setting that starts with `# ` is not in use. It counts once the `# ` is gone.
-4. SayHand reads the file again by itself once it is saved; if it is working, it finishes first. After a mistake the top of the screen says what is wrong. Correct it and save again.
+4. SayHand reads the file again by itself once it is saved; if it is working, it finishes first.
 5. Tell the user which line you changed, and what it was before.
+
+After a mistake SayHand stops, and the top of the screen says "Couldn’t start", which setting it is and what can be written there. That goes for misspelled names, missing quotes and numbers out of range. Correct it and save, and it goes on by itself; nothing else is harmed. Where a range is given below, anything else is a mistake. For numbers without one, write 0 or a larger whole number.
 
 What not to do:
 
@@ -34,8 +36,13 @@ If something is broken: "Restore defaults" in the settings window. The files as 
 | Do not go on by itself after I touched the mouse | `[session] go_on_s = 0` |
 | Do not record what I did with it | `[memory] keep_days = 0` |
 | Lines are broken when it draws | raise `[mouse] stroke_ms` |
+| The pointer should move a little faster or slower | `[mouse] fast_ms` or `slow_ms` |
+| Letters are lost or mixed up when it types | raise `[keyboard] letter_ms` |
+| It keeps missing small icons | `[provider.deepseek] second_look_times = 3`, which costs a little more |
+| Stay ready longer after a task | raise `[session] stand_by_s` |
+| It cannot connect without a proxy | `[app] proxy` |
 
-Wishes such as "talk less", "ask me more often" or which browser to use do not belong here. They go under Preferences in the settings window, or the user simply tells SayHand.
+Wishes such as "talk less", "ask me more often" or which browser to use do not belong here. They go under Custom instructions in the settings window, or the user simply tells SayHand.
 
 ## All settings
 
@@ -44,13 +51,13 @@ Defaults are in brackets.
 ### [app]
 
 - `language` (`"auto"`): the language of the interface and of what it writes to the user. `auto` follows Windows, `zh`, `en`.
-- `proxy` (`""`): proxy setting. Empty follows the Windows system proxy; `"none"` connects directly; an HTTP proxy address (e.g. `127.0.0.1:7890` or `http://127.0.0.1:7890`) overrides the system proxy. Host and port only, no credentials or path; loopback, the external browser and WebRTC media are excluded.
+- `proxy` (`""`): proxy setting. Empty follows the Windows system proxy; `"none"` connects directly; an HTTP proxy address (e.g. `127.0.0.1:7890` or `http://127.0.0.1:7890`) overrides the system proxy. Host and port only, no credentials or path, and no SOCKS addresses. A wrong port is accepted, but then nothing connects. Loopback, the external browser and WebRTC media are excluded.
 
 ### [memory]
 
-Preferences and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
+Custom instructions and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
 
-- `keep_days` (7): how many days the history is kept. 0 records nothing. Preferences are not affected and never expire.
+- `keep_days` (7): how many days the history is kept. 0 records nothing. Custom instructions are not affected and never expire.
 
 ### [model]
 
@@ -66,22 +73,24 @@ Preferences and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
 - `auth` (`"api_key"`): GPT only. `chatgpt` uses a ChatGPT plan; the user signs in in the settings window first.
 - `model` (`"gpt-6.1-terra"`, `"deepseek-flash"`): the model. It must be able to see images.
 - `effort` (`"none"`): how long it thinks before each step. GPT: `none`, `low`, `medium`, `high`. DeepSeek: `none`, `low`, `high`, `max`. Higher is slower.
-- `think` (`"medium"`, `"high"`): how long it thinks before the first step when that needs a plan. `none` turns it off.
+- `think` (`"medium"`, `"high"` for DeepSeek): how long it thinks before the first step when that needs a plan. `none` turns it off.
 - `tier` (`"fast"`): GPT only. `fast` is "Fast" in the settings window and `default` is "Normal". The only difference is whether requests ask for the fast mode. If OpenAI refuses it for this account or project, the work goes on without it.
-- `small_height` (600, 0 for DeepSeek and your own API): size of the screenshots, as the height of a 16:9 picture. 0: the largest size the model takes.
-- `keep_tokens` (32000, 48000): drop old screenshots when the conversation gets longer than this. DeepSeek is sent the whole conversation every time, so more makes every step slower, and less makes it forget what it has read.
+- `small_height` (600, 0 for DeepSeek and your own API): size of the screenshots, as the height of a 16:9 picture. 0: the largest size the model takes; otherwise 300 to 1080. Smaller is cheaper, and small print is misread more often.
+- `keep_tokens` (32000 for GPT, 48000 for DeepSeek, 24000 for your own API): drop old screenshots when the conversation gets longer than this. DeepSeek and your own API are sent the whole conversation every time, so more makes every step slower, and less makes it forget what it has read.
 - `url`, `key_env`: the address of the service, and the name of the key. `key_env` is a name, not the key itself.
 
 DeepSeek and your own services:
 
 - `speed` (`"fast"` for DeepSeek, `"normal"` for your own services): how it works. `fast`: every question about the screen goes out twice and the quicker answer counts, and when the screen has changed it asks again without waiting for the old answer. `normal`: one question at a time, about half the cost, each step a little slower, and much slower when the service has trouble. The values given for "fast" and "normal" here and under `[model]` and `[live]` follow it; what you write down yourself wins.
 - `twice` (fast true, normal false): send every request with a screenshot twice at the same time and take the quicker answer, at about twice the cost.
+- `second_look` (true): look at an enlarged picture before clicking something narrow, such as an icon; about 1 s more.
+- `second_look_times` (1): ask that question so many times at once, 1 to 5. With more than one, the first answer counts that agrees with the first look or with another one, so one that is off does no harm; this look costs that many times as much. Without effect if `second_look = false`.
+- `red_cross` (true): when a click changed nothing, or aimed at something small, the next screenshot for the model has a small red cross where the click went, so that it can correct itself. Only that picture has it; nothing is drawn on the screen, and it costs nothing. false: no cross, and it is harder for the model to know how far off it was.
 
 DeepSeek only:
 
 - `show_press` (true): after a click that changed nothing, attach an enlarged picture of that spot.
 - `ahead` (fast true, normal false): think about the first step while it is still being decided whether the user has said enough.
-- `second_look` (true): look at an enlarged picture before clicking something narrow, such as an icon; about 1 s more.
 - `plain_after_ms` (fast 4000, normal 0): if nothing has happened after so long, ask again without thinking. 0 turns it off.
 - `halves` (false): attach enlarged left and right halves of the screen every time.
 
@@ -99,11 +108,11 @@ Who writes down what the user says. It has nothing to do with who does the work:
 The settings window writes them, one section `[service.<id>]` each, as many as you like. The id consists of letters, digits and `_` and stays the same when you rename the service.
 
 - `name`: what the settings window shows.
-- `url`: the address of the service.
+- `url`: the address of the service. It begins with `https://` or `http://` and usually ends with `/v1`; SayHand adds the rest. With a wrong one you will be told that it cannot connect or that nothing is there.
 - `key_env`: the name of its key, `SAYHAND_KEY_<ID>` if nothing is written. The key itself is not in this file: enter it in the settings window, or set an environment variable or a line in `.env` of this name. A key entered in the window only goes to the address it was entered for. If you change the address here, enter the key again.
-- `model`: its model that does the work. `speech_model`: its model that writes down speech.
+- `model`: its model that does the work, which must be able to see images. `speech_model`: its model that writes down speech. Write the names exactly as the service does, or it will refuse them. In the settings window you can choose them from a list and test them.
 
-Which one is used: `service = "<id>"` in `[provider.custom]` with `[model] provider = "custom"` for the work, and in `[transcribe.custom]` with `[hear] by = "custom"` for speech. It can be the same one or two different ones.
+Which one is used: `service = "<id>"` in `[provider.custom]` with `[model] provider = "custom"` for the work, and in `[transcribe.custom]` with `[hear] by = "custom"` for speech. It can be the same one or two different ones. If there is no service with that id, the message names those there are.
 
 ### More models
 
@@ -115,13 +124,13 @@ When it starts to act. "Just talk" means: only with `[hear] always = true`.
 
 - `model` (`"gpt-live-1.2"`): the speech model that listens all the time with GPT.
 - `watch` (false): just talk, GPT: stream the screen to the speech model as well, USD 0.02 per minute more.
-- `decide` (`"gpt-6-luna"`): the model that decides whether to plan before the first step.
+- `decide` (`"gpt-6-luna"`): only used with `watch = true`, the model that decides whether to plan before the first step. Otherwise gpt-6-luna is asked with an API key of OpenAI, and the model at work in every other case.
 - `gate` (0.6): just talk, GPT: how sure it has to be that the user means it, 0 to 1.
 - `deepseek_gate` (0.5): the same when somebody else than GPT listens.
 - `act_gate` (GPT and "normal" 0.6, "fast" 0.3): just talk, GPT: how sure it has to be that something can be done now, 0 to 1.
 - `ask_every_ms` (GPT and "normal" 2000, "fast" 1000): while the user is speaking, check at least this often whether something can be done. 0: not by the clock; otherwise 500 to 60000.
 - `pause_ms` (700): check after a pause of this length, 200 to 10000.
-- `open_apps` (false), `open_gate` (0.8): let the speech model say which app to open, and how sure it has to be. This sends the names of the apps in the start menu to OpenAI.
+- `open_apps` (false), `open_gate` (0.8): let the speech model say which app to open, and how sure it has to be, 0 to 1. This sends the names of the apps in the start menu to OpenAI.
 - `open_task` (true): while a task is going on, everything that is said goes to the model. false: `gate` always decides.
 - `task_talk_s` (120): after so many seconds of talk that has nothing to do with the task, `gate` decides again. 0: never.
 - `task_quiet_s` (600): after so many seconds of silence a task with a name is over. 0: never.
@@ -138,23 +147,31 @@ When it starts to act. "Just talk" means: only with `[hear] always = true`.
 ### [mouse]
 
 - `speed` (`"fast"`): how fast the pointer moves, `fast` or `slow`.
+- `fast_ms` (`[180, 260, 520]`): how long the pointer takes on its way with `fast`. Three numbers in milliseconds: for any way, more for each 1000 pixels, and at most; each 0 to 5000, and the third not below the first. Higher is slower; very low looks like a jump that the eye cannot follow. It never clicks before it is there, so this does not change how exact it is.
+- `in_a_row_ms` (`[110, 170, 320]`): the same, from the second step of an answer on.
+- `slow_ms` (`[380, 800, 1300]`): the same with `slow`.
 - `size` (20): size of the pointer, 12 to 64.
-- `rest_s` (4.0): after so many idle seconds the pointer returns to the ball. While a task is going on, and for a minute after it, it waits where it is.
+- `rest_s` (4.0): after so many idle seconds the pointer returns to the ball. While a task is going on, and while it stands by after it (`[session] stand_by_s`), it waits where it is. 0 to 3600.
 - `still_ms` (50): the user's mouse has to be still for so long before it is borrowed.
 - `patience_ms` (2000): give up on a click if the mouse is not free for so long.
 - `stroke_ms` (60): the least time for each short piece of a line when it draws, 20 to 120.
+
+### [keyboard]
+
+- `letter_ms` (15): time between two typed letters in ms, 1 to 200. Long texts are no exception, so 1000 letters take about 15 seconds. If it is too low, some programs lose letters or mix them up, such as the new Notepad; if it is high, typing is just slow.
 
 ### [screen]
 
 - `stop_button` (true): show the task and a stop button at the top of the screen. SayHand always shows them when it was opened with a double-click.
 - `jpeg_quality` (85): quality of the screenshots, 1 to 100.
 - `fps` (30): how often the screen is captured on this PC, 1 to 60 times a second.
-- `quiet_ms` (150), `first_change_ms` (350), `max_settle_ms` (1500): waiting for the screen after a step: how long it has to be still, how long to wait for the first change, and at most.
+- `quiet_ms` (150), `first_change_ms` (350), `max_settle_ms` (1500): waiting for the screen after a step: how long it has to be still, how long to wait for the first change, and at most, all in ms. Too low: it looks before anything is there. Too high: every step is slow. With DeepSeek and your own API and `speed = "normal"` it waits at least 800 for the first change.
 
 ### [session]
 
 - `ask_first` (true): ask the user before sending, deleting or paying.
-- `go_on_s` (0.8): after the user clicked, scrolled or typed, look again once they have been still for so many seconds; the model decides whether it goes on or waits. Moving the mouse does not count. Longer each time it happens. 0: wait for their words.
+- `go_on_s` (0.8): after the user clicked, scrolled or typed, look again once they have been still for so many seconds; the model decides whether it goes on or waits. Moving the mouse does not count. Longer each time it happens. 0: wait for their words. At most 3600.
+- `stand_by_s` (60): stay ready for so many seconds after a task is done, 0 to 3600. What is said then goes to the model at once, without judging first whether it was meant for it, and the pointer stays where it is. If it is long, talk that was not meant for it is taken for a request more easily. 0: over at once.
 - `task_clear_s` (45): a task without a name is over after so many idle seconds.
 - `wait_screen_s` (600): while waiting for the screen to change, look again after so many seconds at the latest.
 - `away_s` (1800): disconnect after so many seconds without speech or input. 0: never.
@@ -189,4 +206,4 @@ These go by the estimated cost, not by the bill.
 
 ## Prompts
 
-`prompts\openai\`, `prompts\deepseek\` and `prompts\live\` hold everything the models are told. They can be edited; that takes effect after "Quit" on the tray icon and a new start. An update never overwrites a file that was edited; the new one is in `defaults\prompts\`. For personal wishes the preferences are enough, so there is rarely a reason to edit the prompts.
+`prompts\openai\`, `prompts\deepseek\` and `prompts\live\` hold everything the models are told. They can be edited; that takes effect after "Quit" on the tray icon and a new start. An update never overwrites a file that was edited; the new one is in `defaults\prompts\`. For personal wishes the custom instructions are enough, so there is rarely a reason to edit the prompts.

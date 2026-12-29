@@ -26,7 +26,7 @@ hard = """一个人坐在 Windows 电脑前，让电脑助手替他做事。助�
 拿不准就是否。只回答一个字：是 或 否。"""
 
 # the answer to that was 是, or Live asked for planning first
-think = "这件事要先弄清楚或者先计划一下。先把整条路想一遍，再把现在能做的都写出来。"
+think = "这件事要先弄清楚或者先计划一下。先把整条路想一遍，眼前能做的现在就做；再在这一次的最后用一句 take_note，把后面的拆成几小步记下，每步写明屏幕上看到什么算做完。"
 
 # old screenshots are about to be dropped ([provider.*] keep_tokens); sent once, with a request that is made anyway
 clearing = "旧截图快要清掉了。前面从截图上查到、以后还要用、现在屏幕上又看不见的，这一次写完动作，再用一句 take_note 记下。没有就不记，不用为它多想。"
@@ -36,6 +36,15 @@ only_looking = "你最近 {answers} 次回答都没有动鼠标键盘。"
 
 # the last answer was only text and called no function: some services do not make their models call one
 only_text = "你上一次只写了文字，没有调用函数。写在外面的文字用户看不到，电脑也不会动。要动手就用 act 写步骤，要对用户说话就用 reply，办完了就 done。"
+
+# the model wants to wait for the user, who has said everything; nothing was said to them, and the task is not done. Asked once for the same words
+stops_short = "用户的话你都看到了，他已经 {seconds} 秒没有出声，在等你；你上一次没动手也没说话，就停下来等他了。看看他要的办完没有：没办完就接着做；没听懂，或者他是问你、跟你打招呼，就用 reply 说一句；办完了就 done。他叫你停、叫你等着，话明显只说了半截，或者不是对你说的，才再 wait for=user。"
+
+# the user has said something new while a task is going on
+spoken_up = "The user says 后面最新的几句，是你做这件事的时候他说的，先顾它：问你什么，就先用 reply 答一句（finished=false），再接着做；要改、要加、叫你停，就照他说的来；像是对你说的、字却听错了，先照屏幕上的名字猜，猜不出就用 reply 问一句。跟你无关的，接着做手上的事。"
+
+# the last press may have missed: its place is marked on this screenshot
+crossed = "截图上的小红十字是程序替你画的，屏幕上没有：它的正中间，就是你上次点下去的地方。点偏了，就看它跟目标差多少，挪过去再点；点中了，不用再点。"
 
 # waiting for the screen
 waiting = "你已经等屏幕 {seconds} 秒了。"

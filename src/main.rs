@@ -177,12 +177,13 @@ fn cursor(cfg: &config::Config) -> Result<()> {
     let all = displays::list();
     let o = overlay::Overlay::start(Default::default(), cfg.mouse.size, Duration::from_secs_f64(cfg.mouse.rest_s))?;
     // a round on every display, so that the way from one to the other is shown too
-    for (speed, pace) in [("slow", executor::SLOW), ("fast", executor::FAST), ("in a row", executor::IN_A_ROW)] {
+    let m = &cfg.mouse;
+    for (speed, pace) in [("slow", m.slow_ms), ("fast", m.fast_ms), ("in a row", m.in_a_row_ms)] {
         println!("{speed}");
         for d in &all {
             let (x, y, w, h) = (d.x, d.y, d.w as i32, d.h as i32);
             let bar = |text: &str| overlay::Bar { text: text.into(), stop: true, moves: true, screen: [x, y, w, h], scale: d.scale as f32 / 100.0 };
-            o.bar(Some(bar(if pace == executor::FAST { "比较显卡价格" } else { "执行中" })));
+            o.bar(Some(bar(if speed == "fast" { "比较显卡价格" } else { "执行中" })));
             let stops = [(x + w / 4, y + h / 3), (x + w * 3 / 4, y + h / 3), (x + w * 3 / 5, y + h * 3 / 4)];
             let mut from = overlay::way_in(stops[0], [x, y, x + w, y + h]);
             for to in stops {
@@ -543,6 +544,8 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
         patience: ms(cfg.mouse.patience_ms),
         store: store.clone(),
         speed: cfg.mouse.speed,
+        paces: (&cfg.mouse).into(),
+        letter: cfg.keyboard.letter_ms,
         settle: frame::Settle { first: ms(cfg.screen.first_change_ms), quiet: ms(cfg.screen.quiet_ms), max: ms(cfg.screen.max_settle_ms) },
         stroke: ms(cfg.mouse.stroke_ms),
         generation: generation.clone(),

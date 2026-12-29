@@ -37,6 +37,8 @@ speed = "fast"                     # fast: every request with a screenshot goes 
 show_press = true                  # after a click without visible change, attach an enlarged crop of that spot
 # ahead = true                     # normal: false. Think about the first step while it is still being decided whether you have said enough, or whether you meant the assistant
 second_look = true                 # before clicking something narrow, such as an icon, look at an enlarged crop of that spot; about 1 s more
+second_look_times = 1              # ask that so many times at once (1-5); with more than one the first answer counts that agrees with the first look or with another one, and it costs that many times as much
+red_cross = true                   # a click that changed nothing or aimed at something small: mark its place on the next screenshot for the model, not on your screen
 # twice = true                     # normal: false. Send every request twice at the same time and take the quicker answer; costs twice as much
 # plain_after_ms = 4000            # normal: 0. No action after this long because it is still thinking: ask again without thinking; that answer may only use mouse and keyboard and draw on the screen, the first one to move counts; 0: off
 halves = false                     # attach enlarged left and right halves to every request
@@ -70,7 +72,7 @@ always = false                     # false: the microphone is open only while yo
 [live]                             # used with [hear] always = true
 model = "gpt-live-1.2"             # what listens all the time when OpenAI does it
 watch = false                      # true: stream the screen to Live as well, USD 0.02 per minute more
-decide = "gpt-6-luna"              # decides whether to plan before the first step
+decide = "gpt-6-luna"              # only with watch = true: decides whether to plan before the first step. Otherwise gpt-6-luna is asked with an API key of OpenAI, and the model at work in every other case
 # how early it acts, see [live] in SETTINGS.md
 gate = 0.6                         # with GPT Live: speech counts as addressed to the assistant from this probability (0-1) on; lower: also reacts to other talk
 deepseek_gate = 0.5                # the same with everybody else: lower reacts to more, higher misses more of what you say to it
@@ -95,11 +97,17 @@ usd_per_hour = 0.058               # for cost tracking only
 
 [mouse]
 size = 20                          # pointer overlay size in px at 100% scaling
-rest_s = 4.0                       # hide the overlay after this many idle seconds; it stays while a task is going on and for a minute after it
+rest_s = 4.0                       # hide the overlay after this many idle seconds; it stays while a task is going on and for stand_by_s after it
 speed = "fast"                     # how the pointer moves: fast | slow, easy to follow with the eye
+fast_ms = [180, 260, 520]          # how long it takes on its way with speed = "fast", in ms: for any way, more for each 1000 px, and at most. It never presses before it is there
+in_a_row_ms = [110, 170, 320]      # the same from one step of an answer to the next
+slow_ms = [380, 800, 1300]         # the same with speed = "slow"
 still_ms = 50                      # borrow the system pointer once the user has kept it still this long
 patience_ms = 2000                 # give up on a click after waiting this long for the pointer
 stroke_ms = 60                     # drawing with speed = "fast": least time for each short piece of a line (20-120). Raise it if a drawing program loses parts of a curve
+
+[keyboard]
+letter_ms = 15                     # time between two typed letters (1-200). Raise it if a program loses letters or mixes them up
 
 [screen]
 stop_button = true                 # task name and stop button at the top of the screen
@@ -112,6 +120,7 @@ max_settle_ms = 1500               # take the screenshot after this long even if
 [session]
 ask_first = true                   # confirm irreversible steps (send, delete, pay)
 go_on_s = 0.8                      # after a click or key of yours, look again and go on from there once you have kept still this long (moving the mouse does not count); longer each time it happens; 0: wait for your words
+stand_by_s = 60                    # stay ready for so many seconds after a task is done: what you say then goes to the model at once, and the pointer stays where it is (0-3600)
 task_clear_s = 45                  # drop unnamed tasks after this many idle seconds
 wait_screen_s = 600                # look again after waiting this long for the screen to change
 away_s = 1800                      # disconnect after this many seconds without speech or input; 0: never. Only with GPT Live, silence costs nothing with the others

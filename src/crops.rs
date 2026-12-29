@@ -253,6 +253,34 @@ impl View {
     }
 }
 
+/// The whole picture in this size, with a small red cross where something was pressed, in pixels of the screen. Only this copy has it.
+pub fn crossed(f: &Frame, at: (i32, i32), size: (u32, u32), quality: u8) -> Result<Vec<u8>> {
+    let mut px = f.part([0, 0, f.w, f.h], size)?;
+    let on = |v: i32, to: u32, of: u32| (v as f64 + 0.5) * to as f64 / of as f64;
+    cross(&mut px, size, (on(at.0, size.0, f.w), on(at.1, size.1, f.h)));
+    encode(&px, size, quality)
+}
+
+/// Four short lines that would meet at the point. It stays free itself: what lies there has to be seen.
+fn cross(px: &mut [u8], (w, h): (u32, u32), (cx, cy): (f64, f64)) {
+    const FREE: f64 = 5.0;
+    const END: f64 = 13.0;
+    let reach = END as i32 + 2;
+    for y in (cy as i32 - reach).max(0)..(cy as i32 + reach + 1).min(h as i32) {
+        for x in (cx as i32 - reach).max(0)..(cx as i32 + reach + 1).min(w as i32) {
+            let (dx, dy) = ((x as f64 + 0.5 - cx).abs(), (y as f64 + 0.5 - cy).abs());
+            let (along, across) = (dx.max(dy), dx.min(dy));
+            let color = match () {
+                _ if (FREE..=END).contains(&along) && across <= 1.0 => [0, 0, 230],
+                _ if (FREE - 1.0..=END + 1.0).contains(&along) && across <= 2.0 => [255, 255, 255],
+                _ => continue,
+            };
+            let i = (y as usize * w as usize + x as usize) * 4;
+            px[i..i + 3].copy_from_slice(&color);
+        }
+    }
+}
+
 /// A red ring with a white edge and four short lines that point at its middle, which stays free: what was pressed has to be seen.
 fn ring(px: &mut [u8], (w, h): (u32, u32), (cx, cy): (f64, f64)) {
     const R: f64 = 20.0;
@@ -293,6 +321,23 @@ mod tests {
         let k = (columns.floor() * CELL / w).min((columns * n).floor() * CELL / h);
         let (a, b) = ((w * k / GRAIN).floor() * GRAIN, (h * k / GRAIN).floor() * GRAIN);
         (a as u32, b as u32, tokens(a, b) as u32)
+    }
+
+    #[test]
+    fn a_cross_marks_a_place_and_leaves_it_free() {
+        let (w, h) = (60, 40);
+        let mut px = vec![9; (w * h * 4) as usize];
+        cross(&mut px, (w, h), (30.5, 20.5));
+        let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize..][..3].to_vec();
+        for (x, y) in [(30, 10), (30, 30), (20, 20), (40, 20)] {
+            assert_eq!(at(x, y), [0, 0, 230], "({x}, {y})");
+        }
+        for (x, y) in [(30, 20), (28, 22), (22, 12), (30, 3), (59, 20)] {
+            assert_eq!(at(x, y), [9, 9, 9], "({x}, {y})");
+        }
+        // at the edge only a part of it is there
+        cross(&mut px, (w, h), (0.5, 39.5));
+        assert_eq!(px.len(), (w * h * 4) as usize);
     }
 
     #[test]

@@ -24,6 +24,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+/// What somebody is adding to: what the task is called, and what was said about it so far.
+pub struct Before {
+    pub name: Option<String>,
+    pub words: String,
+}
+
 pub enum ModelEv {
     /// Target coordinates are known; the rest of the arguments may still be streaming.
     Aim { x: i32, y: i32 },
@@ -89,6 +95,8 @@ pub struct Link {
 pub struct Ask {
     /// None: a quick question that only needs the words.
     pub frame: Option<Arc<Frame>>,
+    /// Where on it the last press went, if it may have missed: that place gets a small red cross, only for the model.
+    pub cross: Option<(i32, i32)>,
     /// Earlier screens the model wanted to see again: their numbers and JPEGs.
     pub back: Vec<(i32, Arc<Vec<u8>>)>,
     pub text: String,
@@ -119,7 +127,7 @@ impl Ask {
 
     /// A question that only needs the words.
     pub fn quick(text: String, marks: (bool, bool)) -> Self {
-        Self { frame: None, back: vec![], text, marks, views: vec![], film: None, think: false, plain: false, size: (1920, 1080), scale: 1.0, link: None, open: false }
+        Self { frame: None, cross: None, back: vec![], text, marks, views: vec![], film: None, think: false, plain: false, size: (1920, 1080), scale: 1.0, link: None, open: false }
     }
 }
 
@@ -134,10 +142,9 @@ const MEANT: Duration = Duration::from_millis(2000);
 const NOTE: Duration = Duration::from_secs(60);
 /// Nobody waits for what is written down about the user's wishes.
 const WISHES: Duration = Duration::from_secs(20);
-/// Now and then an answer is off by a line or so, each time another one. So the same is asked so many times at once, and the first answer
-/// settles it that is no further than this from the first look or from another answer, in pixels of the whole picture. That takes no
-/// longer than a single question.
-const VOTES: usize = 3;
+/// Now and then an answer is off by a line or so, each time another one. Whoever wants the same to be asked several times at once
+/// (`second_look_times`) gets the first answer that is no further than this from the first look or from another answer, in pixels of the
+/// whole picture.
 const AGREE: i32 = 6;
 
 /// What has arrived of an answer and waits for the second look at something before it, in the order in which it came.
@@ -635,10 +642,17 @@ impl Vision {
         Ok(self.one_word("clear", &self.provider.model, 8, format!("听到的：{words}"), hold).await?.starts_with('能'))
     }
 
-    /// Whether what the user wants is better thought through before the first step.
-    pub async fn hard(&self, words: &str, hold: Hold) -> Result<bool, String> {
+    /// Whether what the user wants is better thought through before the first step. `before`: what they are adding to.
+    pub async fn hard(&self, before: Option<Before>, words: &str, hold: Hold) -> Result<bool, String> {
+        let input = match before {
+            None => format!("他说：{words}"),
+            Some(b) => {
+                let name = b.name.map_or(String::new(), |n| format!("正在办的事：{n}\n"));
+                format!("{name}他前面说过的，已经在办了：{}\n他刚才又说：{words}\n只判断刚才这句：加上它以后，后面要重新想过才能做，就是“是”；照着做就行，或者没有加什么，就是“否”。", b.words)
+            }
+        };
         // OpenAI takes no smaller number
-        Ok(self.one_word("hard", writer(&self.provider, &self.auth), 16, format!("他说：{words}"), hold).await?.starts_with('是'))
+        Ok(self.one_word("hard", writer(&self.provider, &self.auth), 16, input, hold).await?.starts_with('是'))
     }
 
     /// A question that is answered with one word. `name`: its rules among the notes, and what it is called in the records.
@@ -829,17 +843,23 @@ impl Vision {
     async fn read(&self, mut a: Ask, hold: Hold, size: &mut (u32, u32), on: &mut impl FnMut((u32, u32), ModelEv), later: &mut Later, looked: &Looked) -> Result<ModelEv> {
         let mut row = Row::default();
         let t0 = Instant::now();
-        let (quality, frame, back, views, film) = (self.quality, a.frame.clone(), std::mem::take(&mut a.back), std::mem::take(&mut a.views), a.film.take());
+        let (quality, frame, cross, back, views, film) = (self.quality, a.frame.clone(), a.cross, std::mem::take(&mut a.back), std::mem::take(&mut a.views), a.film.take());
         let silent = self.silence(if a.think || self.ponders() { SILENT_THINKING } else { SILENT });
         *size = a.size;
         let whole = a.size;
         // what counts in thousandths does not care how large the picture is
         let encoded_in = frame.as_ref().filter(|_| self.places() == Places::Thousandths).map_or(whole, |f| crops::kept(f.w, f.h, 1.0));
+        // what a service of the user's own takes for a question nobody knows, so there it is up to the model to say what is small
+        let (times, rows) = (self.provider.second_look_times, self.provider.api == Api::DeepSeek);
         let twice = frame.clone().filter(|_| self.provider.second_look).map(|f| (Whole { screen: (f.w, f.h), sent: whole, scale: a.scale, limit: self.limit() }, f));
         let see = tokio::task::spawn_blocking(move || {
             let mut see = Pictures { back: back.iter().map(|(id, jpeg)| (*id, url(jpeg))).collect(), ..Pictures::default() };
             if let Some(f) = frame {
-                see.now = Some(url(&f.jpeg_in(quality, encoded_in)?));
+                let now = match cross {
+                    Some(at) => crops::crossed(&f, at, encoded_in, quality)?,
+                    None => f.jpeg_in(quality, encoded_in)?,
+                };
+                see.now = Some(url(&now));
                 see.views = views.into_iter().map(|v| v.jpeg(&f, quality).map(|j| (v, url(&j)))).collect::<Result<_>>()?;
             }
             see.film = film.map(|s| {
@@ -955,12 +975,12 @@ impl Vision {
                     let read = reader.feed(&e, &mut |e| came.push(e));
                     for e in came {
                         let small = match &e {
-                            ModelEv::Call { action, target: Some(t), .. } => t.small | row.close(action.point(), size.0),
+                            ModelEv::Call { action, target: Some(t), .. } => t.small | (rows && row.close(action.point(), size.0)),
                             _ => false,
                         };
                         match (e, twice.as_ref().filter(|_| small)) {
                             (ModelEv::Call { action, call, target: Some(t) }, Some((whole, f)))
-                                if let Some(h) = hold.as_ref().map(|h| (0..VOTES).filter_map(|_| h.another(&self.provider.model, "", 0)).collect::<Vec<_>>()).filter(|h| !h.is_empty()) =>
+                                if let Some(h) = hold.as_ref().map(|h| (0..times).filter_map(|_| h.another(&self.provider.model, "", 0)).collect::<Vec<_>>()).filter(|h| !h.is_empty()) =>
                             {
                                 later.push_back(Box::pin(self.clone().look_twice(*whole, f.clone(), action, call, t, h, looked.clone())));
                             }

@@ -40,6 +40,9 @@ pub enum Speed {
     Fast,
 }
 
+/// How long our own pointer takes for its way: ms for any way, more for each 1000 px, and at most.
+pub type Way = [f64; 3];
+
 /// What the program does differently where one question is asked after the other.
 const ONE_BY_ONE: &str = include_str!("../defaults/one-by-one.toml");
 
@@ -113,7 +116,8 @@ section!(App { language: Language = Language::Auto, proxy: String = String::new(
 section!(Memory { keep_days: u32 = 7 });
 section!(Hotkeys { toggle: String = "ctrl+alt+shift+f9".into(), confirm: String = "ctrl+alt+shift+enter".into(), talk: String = "f8".into() });
 section!(Audio { microphone: String = String::new() });
-section!(Mouse { size: u32 = 20, rest_s: f64 = 4.0, speed: Speed = Speed::Fast, still_ms: u64 = 50, patience_ms: u64 = 2000, stroke_ms: u64 = 60 });
+section!(Mouse { size: u32 = 20, rest_s: f64 = 4.0, speed: Speed = Speed::Fast, fast_ms: Way = [180.0, 260.0, 520.0], in_a_row_ms: Way = [110.0, 170.0, 320.0], slow_ms: Way = [380.0, 800.0, 1300.0], still_ms: u64 = 50, patience_ms: u64 = 2000, stroke_ms: u64 = 60 });
+section!(Keyboard { letter_ms: u64 = 15 });
 section!(Model { provider: String = OPENAI.into(), session: bool = true, quick: bool = true, film: bool = true, max_parallel: usize = 3, hedge_ms: u64 = 2500 });
 
 // USD per 1M tokens of a model the program does not know; all 0: its own table counts.
@@ -209,6 +213,8 @@ lines!(ProviderLines {
     halves: bool,
     show_press: bool,
     second_look: bool,
+    second_look_times: usize,
+    red_cross: bool,
     ahead: bool,
     twice: bool,
     plain_after_ms: u64,
@@ -249,8 +255,12 @@ pub struct Provider {
     pub halves: bool,
     /// After a click that changed nothing on the screen, the place goes along with the next picture, enlarged.
     pub show_press: bool,
-    /// Before something small is pressed, the place is looked at once more, enlarged. Only with DeepSeek, which has to say what is small.
+    /// Before something small is pressed, the place is looked at once more, enlarged. Never with OpenAI, which is not asked what is small.
     pub second_look: bool,
+    /// So many times at once that is asked. With more than one the first answer counts that agrees with the first look or with another one.
+    pub second_look_times: usize,
+    /// On the picture for the model a small red cross marks the last press if that may have missed. Never with OpenAI.
+    pub red_cross: bool,
     /// Think about the first step while somebody still has to say whether the words are enough to begin with, or were meant for us.
     pub ahead: bool,
     /// Every question about the screen is asked twice at the same time, and the quicker answer counts. Never with OpenAI.
@@ -285,16 +295,16 @@ impl Provider {
         let s = String::from;
         match api {
             Api::OpenAi => Self {
-                name: s(OPENAI), api, auth: AuthMode::ApiKey, model: s("gpt-6.1-terra"), effort: s("none"), think: s("medium"), tier: s("fast"), pace: Pace::Normal, small_height: 600, halves: false, show_press: false, second_look: false, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 32_000,
+                name: s(OPENAI), api, auth: AuthMode::ApiKey, model: s("gpt-6.1-terra"), effort: s("none"), think: s("medium"), tier: s("fast"), pace: Pace::Normal, small_height: 600, halves: false, show_press: false, second_look: false, second_look_times: 1, red_cross: false, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 32_000,
                 url: s(OPENAI_URL), key_env: s("OPENAI_API_KEY"), live: String::new(), transcribe: s(OPENAI), price: Price::default(), loose: Arc::default(), fast: Arc::default(),
             },
             Api::DeepSeek => Self {
-                name: s(DEEPSEEK), api, auth: AuthMode::ApiKey, model: s("deepseek-flash"), effort: s("none"), think: s("high"), tier: String::new(), pace: Pace::Fast, small_height: 0, halves: false, show_press: true, second_look: true, ahead: true, twice: true, plain_after_ms: 4000, keep_tokens: 48_000,
+                name: s(DEEPSEEK), api, auth: AuthMode::ApiKey, model: s("deepseek-flash"), effort: s("none"), think: s("high"), tier: String::new(), pace: Pace::Fast, small_height: 0, halves: false, show_press: true, second_look: true, second_look_times: 1, red_cross: true, ahead: true, twice: true, plain_after_ms: 4000, keep_tokens: 48_000,
                 url: s(DEEPSEEK_URL), key_env: s("DEEPSEEK_API_KEY"), live: String::new(), transcribe: s(DEEPSEEK), price: Price::default(), loose: Arc::default(), fast: Arc::default(),
             },
             // where it is and what it is called has to be entered
             Api::Custom => Self {
-                name: s(CUSTOM), api, auth: AuthMode::ApiKey, model: String::new(), effort: s("none"), think: s("medium"), tier: String::new(), pace: Pace::Normal, small_height: 0, halves: false, show_press: false, second_look: false, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 24_000,
+                name: s(CUSTOM), api, auth: AuthMode::ApiKey, model: String::new(), effort: s("none"), think: s("medium"), tier: String::new(), pace: Pace::Normal, small_height: 0, halves: false, show_press: false, second_look: true, second_look_times: 1, red_cross: true, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 24_000,
                 url: String::new(), key_env: s("SAYHAND_CUSTOM_KEY"), live: String::new(), transcribe: s(OPENAI), price: Price::default(), loose: Arc::default(), fast: Arc::default(),
             },
         }
@@ -377,7 +387,7 @@ impl Budget {
     }
 }
 section!(Screen { stop_button: bool = true, fps: u32 = 30, jpeg_quality: u8 = 85, quiet_ms: u64 = 150, first_change_ms: u64 = 350, max_settle_ms: u64 = 1500 });
-section!(Session { ask_first: bool = true, away_s: u64 = 1800, task_clear_s: u64 = 45, go_on_s: f64 = 0.8, wait_screen_s: u64 = 600 });
+section!(Session { ask_first: bool = true, away_s: u64 = 1800, stand_by_s: u64 = 60, task_clear_s: u64 = 45, go_on_s: f64 = 0.8, wait_screen_s: u64 = 600 });
 section!(Log { dir: String = "logs".into(), text: bool = false, thoughts: bool = false, keep_days: u64 = 14, max_total_mb: u64 = 200, pictures: bool = false, pictures_mb: u64 = 200 });
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -390,6 +400,7 @@ pub struct Config {
     pub hotkeys: Hotkeys,
     pub audio: Audio,
     pub mouse: Mouse,
+    pub keyboard: Keyboard,
     pub model: Model,
     /// Everything that is written down about providers, by their names.
     #[serde(rename = "provider")]
@@ -617,7 +628,9 @@ impl Config {
             small_height: l.small_height.unwrap_or(base.small_height),
             halves: l.halves.unwrap_or(base.halves),
             show_press: l.show_press.unwrap_or(base.show_press),
-            second_look: l.second_look.unwrap_or(base.second_look) && api == Api::DeepSeek,
+            second_look: l.second_look.unwrap_or(base.second_look) && api != Api::OpenAi,
+            second_look_times: l.second_look_times.unwrap_or(base.second_look_times),
+            red_cross: l.red_cross.unwrap_or(base.red_cross) && api != Api::OpenAi,
             ahead: l.ahead.unwrap_or(fast) && api == Api::DeepSeek,
             twice: l.twice.unwrap_or(fast) && api != Api::OpenAi,
             plain_after_ms: if api == Api::DeepSeek { l.plain_after_ms.unwrap_or(if fast { base.plain_after_ms } else { 0 }) } else { 0 },
@@ -765,17 +778,31 @@ impl Config {
         if b.api == Api::OpenAi && (b.halves || b.show_press) {
             return Err(format!("{section} halves 和 show_press 只用于 {DEEPSEEK}"));
         }
+        if !(1..=5).contains(&b.second_look_times) {
+            return Err(format!("{section} second_look_times 取值范围为 1–5，当前为 {}", b.second_look_times));
+        }
         if !(12..=64).contains(&self.mouse.size) {
             return Err(format!("[mouse] size 取值范围为 12–64，当前为 {}", self.mouse.size));
         }
         if !(0.0..=3600.0).contains(&self.mouse.rest_s) {
             return Err(format!("[mouse] rest_s 取值范围为 0–3600，当前为 {}", self.mouse.rest_s));
         }
+        for (name, way) in [("fast_ms", self.mouse.fast_ms), ("in_a_row_ms", self.mouse.in_a_row_ms), ("slow_ms", self.mouse.slow_ms)] {
+            if way.iter().any(|v| !(0.0..=5000.0).contains(v)) || way[2] < way[0] {
+                return Err(format!("[mouse] {name} 是三个毫秒数，取值范围为 0–5000，第三个不能小于第一个，当前为 {way:?}"));
+            }
+        }
+        if !(1..=200).contains(&self.keyboard.letter_ms) {
+            return Err(format!("[keyboard] letter_ms 取值范围为 1–200，当前为 {}", self.keyboard.letter_ms));
+        }
         if !(20..=120).contains(&self.mouse.stroke_ms) {
             return Err(format!("[mouse] stroke_ms 取值范围为 20–120，当前为 {}", self.mouse.stroke_ms));
         }
         if !(0.0..=3600.0).contains(&self.session.go_on_s) {
             return Err(format!("[session] go_on_s 取值范围为 0–3600，当前为 {}", self.session.go_on_s));
+        }
+        if self.session.stand_by_s > 3600 {
+            return Err(format!("[session] stand_by_s 取值范围为 0–3600，当前为 {}", self.session.stand_by_s));
         }
         if !(1..=100).contains(&self.screen.jpeg_quality) {
             return Err(format!("[screen] jpeg_quality 取值范围为 1–100，当前为 {}", self.screen.jpeg_quality));
@@ -1281,6 +1308,11 @@ mod tests {
             ("[hear]\nby = \"gpt\"", "gpt"),
             ("[mouse]\nsize = 500", "12–64"),
             ("[mouse]\nstroke_ms = 5", "20–120"),
+            ("[model]\nprovider = \"deepseek\"\n[provider.deepseek]\nsecond_look_times = 0", "1–5"),
+            ("[session]\nstand_by_s = 4000", "0–3600"),
+            ("[mouse]\nfast_ms = [180, 260]", "fast_ms"),
+            ("[mouse]\nslow_ms = [380, 800, 100]", "slow_ms"),
+            ("[keyboard]\nletter_ms = 0", "1–200"),
             ("[hotkeys]\ntoggle = \"ctrl+banana\"", "banana"),
         ] {
             assert!(wrong(text).contains(part), "{text}");

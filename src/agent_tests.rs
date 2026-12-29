@@ -586,7 +586,7 @@ fn typed(name: &str) -> Rig {
 
 /// Let the time after which a finished task is forgotten go by.
 fn later(r: &mut Rig) {
-    let long = STANDS_BY + Duration::from_secs(1);
+    let long = r.a.standby() + Duration::from_secs(1);
     r.a.task.finished = r.a.task.finished.map(|_| Instant::now() - long);
     r.a.touch -= long;
     r.silence(long.as_millis() as u64);
@@ -2291,6 +2291,8 @@ async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<
         patience: ms(2000),
         store: r.a.store.clone(),
         speed: crate::config::Speed::Fast,
+        paces: (&crate::config::Mouse::default()).into(),
+        letter: 3,
         settle: Settle { first: ms(350), quiet: ms(150), max: ms(1500) },
         stroke: ms(60),
         generation: r.a.generation.clone(),

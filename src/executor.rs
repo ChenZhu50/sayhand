@@ -2,7 +2,7 @@
 //! The path is walked by our own pointer. The user's pointer is borrowed only for the click itself and then put back.
 use crate::action::Action;
 use crate::input::{InputSink, Button};
-use crate::config::Speed;
+use crate::config::{Mouse, Speed, Way};
 use crate::frame::{Drift, Frame, FrameStore, Over, Recolored, Rect, Settle};
 use crate::annotate::Watch;
 use crate::keys::{Combo, ENTER, TAB, modifier};
@@ -11,7 +11,7 @@ use crate::overlay::{Tip, way_in};
 use futures_util::FutureExt;
 use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -112,7 +112,7 @@ pub enum Job {
 /// What the agent has in store after the step being done, from the same answer of the model. It may turn up while that step still waits
 /// for the screen.
 #[derive(Default)]
-pub struct Next(AtomicU8);
+pub struct Next(AtomicU8, AtomicBool);
 
 impl Next {
     const KEYS: u8 = 1;
@@ -145,6 +145,13 @@ impl Next {
     }
     pub fn last(&self) -> bool {
         self.0.load(Ordering::Relaxed) == Self::NONE_COMES
+    }
+    /// The user has said something, and nothing is left but to wait: they need not wait for that too.
+    pub fn spoken(&self, yes: bool) {
+        self.1.store(yes, Ordering::Relaxed);
+    }
+    pub fn is_spoken(&self) -> bool {
+        self.1.load(Ordering::Relaxed)
     }
     fn get(&self) -> u8 {
         Some(self.0.load(Ordering::Relaxed) & !(Self::MOVES | Self::GRABS)).filter(|&v| v != Self::NONE_COMES).unwrap_or(0)
@@ -246,6 +253,9 @@ pub struct Executor {
     pub patience: Duration,
     pub store: Arc<FrameStore>,
     pub speed: Speed,
+    pub paces: Paces,
+    /// So long lies between two letters. Some programs, such as the Notepad of Windows 11, mix them up if they come faster.
+    pub letter: u64,
     pub settle: Settle,
     /// The least time for a piece of a line that is being drawn.
     pub stroke: Duration,
@@ -275,15 +285,26 @@ pub struct Executor {
     pub short: bool,
 }
 
-/// How long our own pointer takes for its way: ms for any way, more for each 1000 px, and at most.
-pub type Pace = [f64; 3];
-pub const SLOW: Pace = [260.0, 620.0, 1000.0];
-pub const FAST: Pace = [90.0, 170.0, 380.0];
-/// With `Speed::Fast`, from one step of an answer to the next: there the eye follows anyway.
-pub const IN_A_ROW: Pace = [30.0, 60.0, 130.0];
+/// From one line of a drawing to where the next one begins: there are many of them, and the eye follows the lines.
+const HOP: Way = [30.0, 60.0, 130.0];
+
+/// How long our own pointer takes for its way.
+#[derive(Clone, Copy)]
+pub struct Paces {
+    pub slow: Way,
+    pub fast: Way,
+    /// With `Speed::Fast`, from one step of an answer to the next: there the eye follows anyway.
+    pub in_a_row: Way,
+}
+
+impl From<&Mouse> for Paces {
+    fn from(m: &Mouse) -> Self {
+        Self { slow: m.slow_ms, fast: m.fast_ms, in_a_row: m.in_a_row_ms }
+    }
+}
 
 /// Points of a slightly curved path with a smooth start and stop.
-pub fn path(from: (i32, i32), to: (i32, i32), pace: Pace) -> (Vec<(i32, i32)>, Duration) {
+pub fn path(from: (i32, i32), to: (i32, i32), pace: Way) -> (Vec<(i32, i32)>, Duration) {
     let (dx, dy) = ((to.0 - from.0) as f64, (to.1 - from.1) as f64);
     let dist = dx.hypot(dy);
     let [base, per_1000px, max] = pace;
@@ -343,6 +364,8 @@ impl Executor {
                 Job::Aim { .. } if self.grip.button.is_some() => {}
                 Job::Aim { gen_, x, y, basis } => {
                     let t = Instant::now();
+                    // nothing of this answer has been done yet
+                    self.follows = false;
                     let r = self.check(&basis, None).and_then(|_| self.travel(gen_, x, y));
                     self.aimed = Some((gen_, x, y, r, t));
                 }
@@ -453,13 +476,18 @@ impl Executor {
         }
     }
 
-    /// Nothing more is to be done before the next picture: until the screen has reacted to what was done at `from` and come to rest.
+    /// Nothing more is to be done before the next picture: until the screen has reacted to what was done at `from` and come to rest, or the
+    /// user has said something.
     fn rest(&mut self, gen_: u64, from: Instant, s: Settle) -> Result<(), Kind> {
         let t0 = Instant::now();
         loop {
             self.live(gen_)?;
             self.tend()?;
             // in short pieces, for the user may change their mind, and what is held down has to be looked after
+            if self.next.is_spoken() && !self.grip.holds() {
+                self.waited(t0, Over::Stopped(false));
+                return Ok(());
+            }
             let (piece, cut) = (Instant::now() + BEAT, Cell::new(false));
             let over = self.store.wait(from, s, || {
                 cut.set(Instant::now() >= piece);
@@ -650,9 +678,10 @@ impl Executor {
             f.map_or((x, y), |f| way_in((x, y), [f.x, f.y, f.x + f.w as i32, f.y + f.h as i32]))
         });
         let pace = match self.speed {
-            Speed::Slow => SLOW,
-            Speed::Fast if self.follows => IN_A_ROW,
-            Speed::Fast => FAST,
+            Speed::Slow => self.paces.slow,
+            Speed::Fast if self.follows && self.grip.drew => HOP,
+            Speed::Fast if self.follows => self.paces.in_a_row,
+            Speed::Fast => self.paces.fast,
         };
         let (pts, dur) = path(from, (x, y), pace);
         let (t0, n) = (Instant::now(), pts.len());
@@ -742,7 +771,7 @@ impl Executor {
                 let (before, from) = (self.store.latest(), if self.follows { self.last_press } else { Instant::now() });
                 let ms = Duration::from_millis(*ms);
                 // how long something is held down may well be what is meant
-                if self.pass_until(gen_, from + ms, |h| !h.grip.holds() && h.next.last())? {
+                if self.pass_until(gen_, from + ms, |h| !h.grip.holds() && (h.next.last() || h.next.is_spoken()))? {
                     self.rested = true;
                     let s = Settle::after_a_step(self.settle.quiet, self.short);
                     self.rest(gen_, from, Settle { first: s.first.min(ms), ..s })?;
@@ -988,11 +1017,7 @@ impl Executor {
     }
 
     fn type_text(&mut self, gen_: u64, text: &str) -> Result<(), Kind> {
-        let units = text.chars().count().max(1) as u64;
-        // the official one was seen to take 3 to 4 ms a letter
-        let gap = if self.search { 12 } else { 3 };
-        // long texts are typed faster instead of taking many seconds
-        let gap = gap.min((1200 / units).max(2));
+        let gap = if self.search { self.letter.max(12) } else { self.letter };
         for (i, c) in text.replace("\r\n", "\n").chars().enumerate() {
             self.live(gen_).map_err(|_| Kind::Aborted { typed: i })?;
             self.last_press = Instant::now();
@@ -1014,7 +1039,6 @@ mod tests {
     use crate::frame::tests::flat;
     use crate::annotate::{Cmd, Ink, tests::text};
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::{Sender, channel};
 
     #[derive(Default)]
@@ -1142,6 +1166,8 @@ mod tests {
             patience: ms(200),
             store: store.clone(),
             speed,
+            paces: (&Mouse::default()).into(),
+            letter: 3,
             settle,
             stroke: ms(60),
             generation: gen_.clone(),
@@ -1343,6 +1369,28 @@ mod tests {
         r.tx.send(Job::Do { gen_: 1, step: 0, action: wait(), basis: r.basis.clone(), follows: true }).unwrap();
         r.gen_.store(2, Ordering::Relaxed);
         assert_eq!(r.rx.recv_timeout(Duration::from_millis(500)).unwrap().kind, Kind::Aborted { typed: 0 }, "the user has something else in mind");
+    }
+
+    #[test]
+    fn whoever_says_something_need_not_wait_for_a_pause() {
+        for wait in [Action::Pause { ms: 3000 }, Action::Wait { on: crate::action::WaitFor::Screen }] {
+            let r = rig(Speed::Fast);
+            r.next.set(Some(&wait), false);
+            r.go(Action::Click { x: 400, y: 300 });
+            let next = r.next.clone();
+            std::thread::spawn(move || {
+                nap(200);
+                next.spoken(true);
+            });
+            let (kind, _, took) = r.then(wait);
+            assert!(matches!(kind, Kind::Done { .. }) && (180..500).contains(&took), "{took}");
+        }
+        // what is held down stays down for as long as was asked for
+        let r = rig(Speed::Fast);
+        r.go(Action::Hold { keys: "w".into() });
+        r.next.spoken(true);
+        let (_, _, took) = r.then(Action::Pause { ms: 600 });
+        assert!(took >= 500, "{took}");
     }
 
     #[test]
@@ -1784,6 +1832,26 @@ mod tests {
     }
 
     #[test]
+    fn the_first_step_of_an_answer_is_easy_to_follow_with_the_eye() {
+        let r = rig(Speed::Fast);
+        r.go(Action::Move { x: 10, y: 10 });
+        r.then(Action::Move { x: 20, y: 10 });
+        // the way begins while the answer is still arriving, right after steps that followed each other
+        r.tx.send(Job::Aim { gen_: 1, x: 620, y: 10, basis: r.basis.clone() }).unwrap();
+        let t = Instant::now();
+        r.go(Action::Move { x: 620, y: 10 });
+        assert!((330..700).contains(&t.elapsed().as_millis()), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn letters_come_no_faster_in_a_long_text() {
+        let r = rig(Speed::Fast);
+        let t = Instant::now();
+        r.go(Action::Type { text: "啊".repeat(500) });
+        assert!(t.elapsed() >= Duration::from_millis(1500), "3 ms for each of them: {:?}", t.elapsed());
+    }
+
+    #[test]
     fn a_line_is_drawn_without_stopping_on_the_way() {
         let left = || hold("mouse_left");
         let (took, did) = in_a_row(Speed::Fast, &[
@@ -1975,13 +2043,14 @@ mod tests {
 
     #[test]
     fn path_is_smooth_and_exact() {
-        for (pace, max) in [(SLOW, 1000), (FAST, 380), (IN_A_ROW, 130)] {
+        let m = Mouse::default();
+        for (pace, max) in [(m.slow_ms, 1300), (m.fast_ms, 520), (m.in_a_row_ms, 320)] {
             let (p, d) = path((10, 10), (1800, 900), pace);
             assert_eq!(*p.last().unwrap(), (1800, 900));
             assert!(d <= Duration::from_millis(max));
             let first = (p[0].0 - 10).abs() + (p[0].1 - 10).abs();
             assert!(first < 60, "{pace:?} starts gently: {first}");
         }
-        assert!(path((5, 5), (5, 5), FAST).0.is_empty());
+        assert!(path((5, 5), (5, 5), m.fast_ms).0.is_empty());
     }
 }

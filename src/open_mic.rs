@@ -120,21 +120,32 @@ pub(super) async fn listen(by: Arc<Transcriber>, mut sound: mpsc::UnboundedRecei
     }
 }
 
-/// What is said while a key is held, until it is let go. `so_far` gets all the words up to here after every pause, as long as more may come.
-/// None: part of it could not be written down.
-pub(super) async fn along(by: Arc<Transcriber>, sound: mpsc::UnboundedReceiver<Vec<i16>>, over: Arc<AtomicBool>, ledger: Ledger, log: Log, so_far: impl Fn(String) + Sync) -> Option<String> {
+/// What is written down of a sentence while the key is held.
+pub struct SoFar {
+    /// All of it up to here.
+    pub(super) words: String,
+    /// When the last of them was spoken.
+    pub(super) ended: Instant,
+    /// Somebody goes on speaking, or more is on its way.
+    pub(super) more: bool,
+}
+
+/// What is said while a key is held, until it is let go. `so_far` gets all the words up to here after every pause, as long as more may come,
+/// and `coming` whether somebody speaks. None: part of it could not be written down.
+pub(super) async fn along(by: Arc<Transcriber>, sound: mpsc::UnboundedReceiver<Vec<i16>>, over: Arc<AtomicBool>, ledger: Ledger, log: Log, (so_far, coming): (impl Fn(SoFar) + Sync, impl Fn(bool) + Sync)) -> Option<String> {
     let all = Mutex::new((vec![], true));
     listen(by, sound, Gate::held(), ledger, log, |e| match e {
-        ListenEv::Words { text, more, .. } => {
+        ListenEv::Words { text, ended, more, .. } => {
             let words = {
                 let mut all = all.lock().unwrap();
                 all.0.push(text);
                 transcriber::join(&all.0)
             };
             if more || !over.load(Ordering::Relaxed) {
-                so_far(words);
+                so_far(SoFar { words, ended, more });
             }
         }
+        ListenEv::Coming(more) => coming(more),
         ListenEv::Warn(_) => all.lock().unwrap().1 = false,
         _ => {}
     })
@@ -226,6 +237,7 @@ impl Agent {
         // it is in the hands of whoever is at work, who sees it at the next look: the pause is long enough by the time the words are here
         if self.open() && self.confirm.is_none() && self.paused.is_none() {
             self.monitor.for_us = Some(true);
+            self.announce();
             return;
         }
         self.judge(false);

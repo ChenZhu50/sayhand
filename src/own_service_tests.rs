@@ -28,6 +28,22 @@ fn clicks(all: &[(i32, i32)]) -> Reply {
     calls(&[("act", json!({"steps": all.iter().map(|(x, y)| json!({"do": "click", "x": x, "y": y})).collect::<Vec<_>>()}))])
 }
 
+fn wait() -> Reply {
+    calls(&[("wait", json!({"for": "user"}))])
+}
+
+fn done() -> Reply {
+    calls(&[("done", json!({}))])
+}
+
+fn replies(text: &str, finished: bool) -> Reply {
+    calls(&[("reply", json!({"x": null, "y": null, "size": "auto", "color": "auto", "plate": "auto", "stay": "long", "text": text, "finished": finished}))])
+}
+
+fn on(what: &str, small: bool, x: i32, y: i32) -> Reply {
+    calls(&[("act", json!({"steps": [{"do": "click", "target": what, "small": small, "x": x, "y": y}]}))])
+}
+
 /// It gives these answers to what comes with a picture, one after the other, and this one to everything else.
 async fn own(r: &mut Rig, places: Places, script: Vec<Reply>, aside: Reply) -> Heard {
     own_sized(r, (places, false), script, aside).await
@@ -56,6 +72,11 @@ async fn own_sized(r: &mut Rig, places: (Places, bool), script: Vec<Reply>, asid
 
 fn questions(asked: &Heard) -> Vec<Value> {
     asked.lock().unwrap().iter().filter(|a| a.path == "/v1/chat/completions").map(|a| a.body.clone()).collect()
+}
+
+/// Those with a picture of the whole screen, without the small ones on the side.
+fn looking(asked: &Heard) -> Vec<Value> {
+    questions(asked).into_iter().filter(|q| q["tools"].as_array().is_some_and(|t| t.len() > 3)).collect()
 }
 
 /// The words of the last message.
@@ -206,4 +227,186 @@ async fn it_is_not_waited_for_as_long_as_on_the_bad_day_it_was_tried() {
     r.type_in("点一下中间");
     r.until("the end", |r| r.a.task.finished.is_some()).await;
     assert!(r.a.vision.silence(usual) < Duration::from_secs(10), "one answer has shown that it is quicker");
+}
+
+const ASKED_AGAIN: &str = "就停下来等他了";
+const NEW_WORDS: &str = "是你做这件事的时候他说的";
+const CROSS: &str = "小红十字";
+
+/// A greeting while the key is still down: nobody has to let go of it first, and nobody is left without an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pause_is_a_pause_although_the_key_is_held() {
+    let mut r = held_in_pieces("own-held");
+    let asked = own(&mut r, Places::Thousandths, vec![wait(), replies("你好，要做什么？", false), wait()], says("")).await;
+    let talk = r.press();
+    r.so_far(talk, "你好。");
+    r.until("the answer", |r| r.log().contains("reply \"") && looking(&asked).len() == 3 && r.a.flights.is_empty()).await;
+    let q = looking(&asked);
+    let n = newest(&q[0]);
+    assert!(n.contains("你好。\nSilence since the last word: ") && !n.contains("said completely") && !n.contains("speaking right now"), "{n}");
+    assert!(!n.contains(ASKED_AGAIN) && newest(&q[1]).contains(ASKED_AGAIN), "{}", newest(&q[1]));
+    // letting go says nothing new to somebody who has answered all of it
+    r.written_down(talk, Ok("你好。"));
+    for _ in 0..10 {
+        r.a.on_tick();
+    }
+    assert!(r.whys().is_empty() && looking(&asked).len() == 3, "{:?}", r.whys());
+}
+
+/// The model wants to wait although nothing was done and nothing said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_does_not_stop_without_a_word_but_is_asked_only_once() {
+    let mut r = held("own-short", None);
+    let asked = own(&mut r, Places::Thousandths, vec![clicks(&[(500, 500)]), wait(), wait(), clicks(&[(100, 100)]), done()], says("")).await;
+    r.type_in("打开画图，画一座房子");
+    r.until("the second wait", |r| r.a.task.pressed > 0 && r.a.flights.is_empty()).await;
+    let q = looking(&asked);
+    assert!(q.len() == 3 && !newest(&q[1]).contains(ASKED_AGAIN) && newest(&q[2]).contains(ASKED_AGAIN), "its second word counts");
+    r.type_in("屋顶用红色");
+    r.until("the end", |r| r.a.task.finished.is_some()).await;
+    assert_eq!(looking(&asked).len(), 5, "{}", r.written());
+}
+
+impl Rig {
+    /// The model wants to wait for the user, and what is asked then.
+    fn wants_to_wait(&mut self) -> Vec<&'static str> {
+        let id = self.flight();
+        self.reply(id, Action::Wait { on: WaitFor::User });
+        self.end(id);
+        self.whys()
+    }
+}
+
+/// With the texts for a service of the user's own.
+fn at_own(name: &str) -> Rig {
+    let mut r = held(name, None);
+    let v = &r.a.vision;
+    r.a.cfg.provider.api = Api::Custom;
+    (r.a.cfg.provider.red_cross, r.a.cfg.model.quick) = (true, false);
+    r.a.vision = Arc::new(Vision { http: v.http.clone(), auth: v.auth.clone(), provider: v.provider.clone(), quality: v.quality, prompts: Arc::new(crate::prompts::Prompts::of(Api::Custom)), case: v.case, line: v.line.clone() });
+    r
+}
+
+#[tokio::test]
+async fn who_may_stop_without_being_asked_again() {
+    // once for the same words, and once more for new ones
+    let mut r = at_own("short-once");
+    r.type_in("打开画图");
+    assert_eq!(r.wants_to_wait(), [STOPS_SHORT]);
+    assert!(r.wants_to_wait().is_empty());
+    r.type_in("画一座房子");
+    assert_eq!(r.wants_to_wait(), [STOPS_SHORT]);
+    // the user has called it off, or wants it to wait
+    for words in ["算了，不用了", "先等一下"] {
+        let mut r = at_own("short-off");
+        r.type_in("打开画图");
+        r.wants_to_wait();
+        r.type_in(words);
+        if !r.whys().is_empty() {
+            assert!(r.wants_to_wait().is_empty(), "{words}");
+        }
+    }
+    // it has said something to the user, or shown them something
+    let mut r = at_own("short-said");
+    r.type_in("这是什么");
+    r.reply(r.flight(), say_so("一张收据", false));
+    assert!(r.wants_to_wait().is_empty(), "{}", r.log());
+    // something was agreed on for as long as the user wants
+    let mut r = at_own("short-lasting");
+    r.type_in("我讲你画");
+    r.reply(r.flight(), Action::Task { name: Some("陪着画".into()), lasting: true });
+    assert!(r.a.task.lasting && !r.wants_to_wait().contains(&STOPS_SHORT));
+    // GPT has no such sentence, so nothing changes for it
+    let mut r = held("short-gpt", None);
+    r.type_in("打开画图");
+    assert!(r.wants_to_wait().is_empty());
+}
+
+/// Whoever is at work is told which words are new, and goes on with that and not with an old plan.
+#[tokio::test]
+async fn new_words_during_the_work_come_first() {
+    let mut r = at_own("new-words");
+    r.type_in("把这三行加粗");
+    assert!(!r.a.notes("speech", false, false).contains(NEW_WORDS), "these are the task itself");
+    let id = r.flight();
+    r.reply(id, Action::Click { x: 100, y: 100 });
+    r.reply(id, Action::Pause { ms: 5000 });
+    r.done(true);
+    assert!(!r.a.notes("next step", false, false).contains(NEW_WORDS) && !r.a.next.is_spoken());
+    let talk = r.press();
+    r.so_far(talk, "这一格是什么意思？");
+    assert!(r.a.notes("next step", false, false).contains(NEW_WORDS));
+    assert!(r.a.next.is_spoken(), "and nobody sits out the pause");
+    // once an answer has seen them they are not new any more
+    r.written_down(talk, Ok("这一格是什么意思？"));
+    r.hands_done(false);
+    let id = r.flight();
+    r.reply(id, say_so("合计", false));
+    r.a.on_model(id, (1920, 1080), ModelEv::End { ms: 1, usage: json!({}), usd: 0.0, tier: String::new(), calls: vec![(String::new(), "reply".into())], tokens: 0, place: None });
+    assert!(!r.a.notes("next step", false, false).contains(NEW_WORDS), "{}", r.log());
+    // GPT is told nothing else than before
+    let mut r = held("new-words-gpt", None);
+    r.type_in("把这三行加粗");
+    r.reply(r.flight(), Action::Click { x: 100, y: 100 });
+    r.done(true);
+    r.type_in("这一格是什么意思？");
+    assert_eq!(r.a.notes("speech", false, false), "");
+}
+
+/// Where the last press went is marked on the next picture only if it may have missed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_that_may_have_missed_is_marked_for_the_model() {
+    let mut r = held("own-cross", None);
+    let steps = vec![on("列表里的一行", false, 100, 100), on("列表里的一行", false, 200, 200), on("小叉", true, 300, 300), calls(&[("point", json!({"x": 500, "y": 500}))]), clicks(&[(400, 400)]), done()];
+    let asked = own(&mut r, Places::Thousandths, steps, says("")).await;
+    r.type_in("关掉它");
+    let n = r.until("the end", |r| r.a.task.finished.is_some()).await.len();
+    let q: Vec<_> = looking(&asked).iter().map(newest).collect();
+    // everything had an effect, so only what is small is marked
+    assert_eq!((n, q.iter().map(|q| q.contains(CROSS)).collect::<Vec<_>>()), (4, vec![false, false, false, true, false]), "{q:?}");
+}
+
+#[tokio::test]
+async fn the_mark_is_where_the_press_went_and_only_right_after_it() {
+    let mut r = at_own("cross-at");
+    let small = |small: bool| Some(Pressed { what: "任务栏上的图标".into(), small });
+    let press = |r: &mut Rig, y: i32, sm: bool, changed: bool| {
+        r.type_in("切过去");
+        let id = r.flight();
+        r.a.on_model(id, (1920, 1080), ModelEv::Call { action: Action::Click { x: 700, y }, call: String::new(), target: small(sm) });
+        r.done(changed);
+        r.a.doubtful(&r.a.store.latest().unwrap())
+    };
+    assert_eq!(press(&mut r, 1000, false, true), None);
+    assert_eq!(press(&mut r, 1001, false, false), Some((700, 1001)), "nothing has happened");
+    assert_eq!(press(&mut r, 1002, true, true), Some((700, 1002)), "small");
+    r.a.cfg.provider.red_cross = false;
+    assert_eq!(press(&mut r, 1003, true, false), None, "switched off");
+    // that a press on the taskbar was none is known without looking
+    r.a.taskbar = |_| Some([0, 1040, 1920, 1080]);
+    press(&mut r, 1035, true, true);
+    assert!(r.log().contains("this place is not on the taskbar but above it"), "{}", r.log());
+    press(&mut r, 1060, true, true);
+    assert_eq!(r.log().matches("not on the taskbar").count(), 1);
+}
+
+/// What the model calls small is looked at once more, enlarged, and that is asked once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_small_target_is_looked_at_once_more_before_it_is_pressed() {
+    let steps = || vec![on("保存图标", true, 500, 500), calls(&[("point", json!({"x": 600, "y": 500}))]), done()];
+    let mut r = held("own-twice", None);
+    let asked = own(&mut r, Places::Thousandths, steps(), says("")).await;
+    r.type_in("存一下");
+    let did = r.until("the end", |r| r.a.task.finished.is_some()).await;
+    // a tenth of 480 pixels to the right of the middle
+    assert_eq!(did, ["click(1008, 540)"]);
+    let q = questions(&asked);
+    assert!(q.len() == 3 && q[1].to_string().contains("要点的是：保存图标"), "{}", q.len());
+    // it is not to be seen there: the first look counts
+    let mut all = steps();
+    all[1] = calls(&[("not_here", json!({}))]);
+    let mut r = held("own-twice-none", None);
+    own(&mut r, Places::Thousandths, all, says("")).await;
+    r.type_in("存一下");
+    assert_eq!(r.until("the end", |r| r.a.task.finished.is_some()).await, ["click(960, 540)"]);
 }

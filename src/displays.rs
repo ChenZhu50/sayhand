@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint};
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
@@ -100,6 +100,30 @@ pub fn front(displays: &[Display]) -> Front {
         let nowhere = h == HWND::default() || IsIconic(h).as_bool() || spans_all(&String::from_utf16_lossy(&name[..n])) || GetWindowRect(h, &mut r).is_err();
         Front { window: h.0 as u64, on: if nowhere { None } else { holding(displays, (r.left, r.top, r.right, r.bottom)) }, ours, mouse }
     }
+}
+
+/// Left, top, right and bottom of what the taskbar takes of the display with this point. None if it hides itself, or if others keep a part
+/// of that display free as well, so that nobody can tell which one it is.
+pub fn taskbar(at: (i32, i32)) -> Option<[i32; 4]> {
+    let m = unsafe { MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let known = !m.is_invalid() && unsafe { GetMonitorInfoW(m, &mut info) }.as_bool();
+    let of = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    known.then(|| taken(of(info.rcMonitor), of(info.rcWork))).flatten()
+}
+
+/// The strip along one side that is left out of the part for windows.
+fn taken(all: [i32; 4], free: [i32; 4]) -> Option<[i32; 4]> {
+    let mut sides = (0..4).filter(|&i| all[i] != free[i]);
+    let (Some(i), None) = (sides.next(), sides.next()) else { return None };
+    let mut strip = all;
+    strip[(i + 2) % 4] = free[i];
+    Some(strip)
+}
+
+/// On which side of an area a point lies. None: in it.
+pub fn beside([x0, y0, x1, y1]: [i32; 4], (x, y): (i32, i32)) -> Option<&'static str> {
+    [(y < y0, "above"), (y >= y1, "below"), (x < x0, "left of"), (x >= x1, "right of")].into_iter().find(|s| s.0).map(|s| s.1)
 }
 
 /// It has been closed, or is only hidden.
@@ -281,6 +305,19 @@ mod tests {
         assert_eq!(name_zh(&all, 0), "主屏");
         assert_eq!(name_zh(&all, 2), "第 3 块屏");
         assert_eq!(name_zh(&all[..2], 1), "副屏");
+    }
+
+    #[test]
+    fn the_taskbar_is_the_strip_that_windows_leave_free() {
+        let all = [0, 0, 2560, 1440];
+        let bar = taken(all, [0, 0, 2560, 1392]).unwrap();
+        assert_eq!(bar, [0, 1392, 2560, 1440]);
+        assert_eq!((beside(bar, (1280, 1381)), beside(bar, (1280, 1392)), beside(bar, (1280, 1416))), (Some("above"), None, None));
+        let left = taken([-1920, 0, 0, 1080], [-1858, 0, 0, 1080]).unwrap();
+        assert_eq!((left, beside(left, (-1800, 500))), ([-1920, 0, -1858, 1080], Some("right of")));
+        assert_eq!(taken(all, [0, 40, 2560, 1440]), Some([0, 0, 2560, 40]));
+        assert_eq!(taken(all, all), None, "it hides itself");
+        assert_eq!(taken(all, [0, 30, 2560, 1392]), None, "something else keeps a side free as well");
     }
 
     #[test]
