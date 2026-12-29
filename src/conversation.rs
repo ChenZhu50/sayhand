@@ -525,6 +525,47 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// With a plan one lane is all there is. An answer that somebody reads is left alone; one that nobody reads any more may never end, and
+    /// must not stand in the way of every later question.
+    #[tokio::test]
+    async fn a_lane_whose_answer_never_ends_is_free_again() {
+        let dir = std::env::temp_dir().join(format!("sayhand-stuck-lane-{}", std::process::id()));
+        let (url, _got) = stand_in(|q| {
+            let (begins, ends) = (json!({"type": "response.created"}), json!({"type": "response.completed"}));
+            Some(if q["input"] == "never ends" { vec![(0, begins)] } else { vec![(0, begins), (300, ends)] })
+        })
+        .await;
+        let l = Line::new(&url, Auth::Key(crate::key::Key::fake("test")), Log::open(&dir, true).unwrap()).on_one_lane(true);
+        let n = connected(&l).await;
+        // slow, but somebody reads it: it comes to its end, whatever is asked for in the meantime
+        let mut read = l.ask(n, json!({"input": "slow"}), None).unwrap();
+        assert_eq!(read.events.recv().await.unwrap()["type"], "response.created");
+        l.open();
+        let _ = l.number();
+        assert!(l.ask(n, json!({"input": "too early"}), None).is_err());
+        assert_eq!(read.events.recv().await.expect("nobody may cut this one off")["type"], "response.completed");
+        drop(read);
+        // begun, never ended, and given up by whoever read it
+        let n = connected(&l).await;
+        let mut stuck = l.ask(n, json!({"input": "never ends"}), None).unwrap();
+        assert_eq!(stuck.events.recv().await.unwrap()["type"], "response.created");
+        drop(stuck);
+        let mut next = None;
+        for _ in 0..300 {
+            l.open();
+            next = l.number().and_then(|n| l.ask(n, json!({"input": "next"}), None).ok());
+            if next.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut next = next.expect("the lane is still taken by an answer that nobody reads");
+        for kind in ["response.created", "response.completed"] {
+            assert_eq!(next.events.recv().await.unwrap()["type"], kind);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn several_questions_at_a_time_each_get_their_own_answer() {
         let dir = std::env::temp_dir().join(format!("sayhand-line-{}", std::process::id()));
