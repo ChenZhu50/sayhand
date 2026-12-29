@@ -1025,6 +1025,9 @@ mod tests {
         r.feed(&json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "a", "call_id": "call_a", "name": ACT}}), &mut |_| ()).unwrap();
         r.feed(&json!({"type": "response.function_call_arguments.done", "item_id": "a", "arguments": r#"{"steps":[]}"#}), &mut |_| ()).unwrap();
         assert!(r.useless());
+        // wiping and what comes after it
+        let out = read(&[(ACT, r#"{"steps":[{"do":"erase","id":"r1"},{"do":"open_app","name":"记事本"},{"do":"wait"}]}"#)], 500);
+        assert_eq!(out, ["erase(\"r1\")", "open_app(\"记事本\")", "wait(Screen)"]);
         // marks may follow in the same answer
         let out = read(&[(ACT, r#"{"steps":[{"do":"scroll","x":1,"y":2,"direction":"up","notches":3}]}"#), ("label", LABEL)], 500);
         assert_eq!(out, ["aim 1,2", "scroll(1, 2, up, 3)", "label(\"t1\", 700, 80, \"点这里\")"]);

@@ -638,6 +638,15 @@ struct Acting {
     pressed: Vec<(i32, i32)>,
     /// It is carried out even where its targets have changed since.
     insist: bool,
+    /// Where its own texts and filled shapes lay that it has wiped: what is under them nobody has seen yet.
+    wiped: Vec<[f32; 4]>,
+}
+
+impl Acting {
+    /// `a`: in desktop coordinates.
+    fn unseen(&self, a: &Action) -> bool {
+        a.places().any(|p| self.wiped.iter().any(|r| annotate::holds(r, (p.0 as f32, p.1 as f32))))
+    }
 }
 
 struct Queued {
@@ -706,6 +715,8 @@ struct Marking {
     reply: Option<(String, P)>,
     /// There is something new to see, worth a look whether it came out well.
     drew: bool,
+    /// Nothing but wiping so far.
+    only_wiped: bool,
 }
 
 /// What a pen draws through these points of the desktop.
@@ -1477,13 +1488,13 @@ impl Agent {
             ListenEv::Decision { source, addressed, actionable, think } => {
                 let Some(end) = self.live_decisions.covered(source.as_deref(), self.task.id, self.task.heard.len()) else { return };
                 self.live_decisions.applied(source.as_deref());
-                self.task.judged = self.task.judged.max(end);
-                // A prefix must not authorize work on the later words, or overwrite their meaning.
-                if end < self.task.heard.len() { return; }
                 if !self.task.dealt_with() {
                     self.task.think = think;
                 }
-                self.on_decision(addressed, actionable)
+                // While somebody goes on talking, newer words are often there already. Work may begin all the same, for the model reads all of them.
+                self.on_decision(addressed, actionable);
+                // The newer words have not been judged yet.
+                self.task.judged = self.task.judged.min(end);
             }
             ListenEv::App { source, name, sure, addressed } => {
                 if self.live_decisions.covered(source.as_deref(), self.task.id, self.task.heard.len()) == Some(self.task.heard.len()) {
@@ -1812,7 +1823,7 @@ impl Agent {
             return;
         }
         self.held = None;
-        if self.acting.is_some() || self.flights.values().filter(|f| !f.quick && !f.hedged).count() >= self.cfg.model.max_parallel {
+        if self.acting.is_some() || self.flights.values().filter(|f| !f.quick && !f.hedged).count() >= self.cfg.model.max_parallel && !self.give_way(why) {
             self.dirty = true;
             return;
         }
@@ -2181,13 +2192,20 @@ impl Agent {
 
     /// Give up these questions. The answers that something came of may still have their end to come.
     fn drop_flights(&mut self, which: impl Fn(&Flight) -> bool) {
+        self.drop_for("", which);
+    }
+
+    /// `why`: for the log.
+    fn drop_for(&mut self, why: &'static str, which: impl Fn(&Flight) -> bool) {
         for (id, f) in std::mem::take(&mut self.flights) {
             if !which(&f) {
                 self.flights.insert(id, f);
                 continue;
             }
             if !f.quick && !f.used {
-                self.log.ev("given_up", f.so_far(id, &self.log));
+                let mut v = f.so_far(id, &self.log);
+                (v["for"], v["asked"]) = (why.into(), f.why.into());
+                self.log.ev("given_up", v);
             }
             self.see_out(id, &f);
         }
@@ -2313,8 +2331,8 @@ impl Agent {
         }
         // whoever is at work, or about to look, sees the new words with the next question anyway
         let paused = self.paused.is_some() && !self.open();
-        let busy = self.acting.is_some() || self.look.is_some() || self.held.is_some() || paused || self.confirm.is_some();
-        let asked = self.flights.values().filter(|f| !f.quick && f.ahead.is_none());
+        let busy = self.acting.is_some() || self.look.is_some_and(|l| !self.can_wait(l.1)) || self.held.is_some() || paused || self.confirm.is_some();
+        let asked = self.flights.values().filter(|f| !f.quick && f.ahead.is_none() && (f.got || !self.can_wait(f.why)));
         if busy || self.task.finished.is_some() || self.task.trouble > 4 || asked.clone().any(|f| f.think && !f.used) || asked.count() >= self.cfg.model.max_parallel || self.picture().is_none() {
             return;
         }
@@ -2414,13 +2432,14 @@ impl Agent {
         let generation = self.generation.load(Ordering::Relaxed);
         self.dirty = false;
         let (seen, front) = (basis.clone(), basis.foreground);
-        self.acting = Some(Acting { flight: id, generation, basis, running: None, seen, front, queue: VecDeque::new(), closed: false, idle: None, pressed: vec![], insist: false });
+        self.acting = Some(Acting { flight: id, generation, basis, running: None, seen, front, queue: VecDeque::new(), closed: false, idle: None, pressed: vec![], insist: false, wiped: vec![] });
         true
     }
 
     fn on_model(&mut self, id: u64, size: (u32, u32), e: ModelEv) {
         // nobody else is at work, or this answer has been drawing so far
         let mine = self.acting.as_ref().is_none_or(|a| a.flight == id && a.running.is_none() && self.marking.is_some());
+        let in_sight = matches!(&e, ModelEv::Call { action, .. } if self.in_sight(id, action, size));
         let by_task = self.by_task();
         let Some(f) = self.flights.get_mut(&id) else { return self.too_late(id, e) };
         f.heard_of = Instant::now();
@@ -2532,7 +2551,7 @@ impl Agent {
                             }
                         }
                     }
-                    a if only_marks || self.marking.is_some() && a.point().is_some() => {
+                    a if only_marks || self.marking.is_some() && a.point().is_some() && !in_sight => {
                         // not now; or decided without seeing the marks that were just drawn, so it is decided again with them
                         self.log.ev("ignored", json!({"id": id, "action": a.name()}));
                         // and what comes after it relies on it
@@ -2842,7 +2861,7 @@ impl Agent {
         let Some(f) = self.flights.get(&flight) else { return false };
         let (asked, why, mut frame) = (f.t0, f.why, f.basis.frame.clone());
         if self.marking.as_ref().is_none_or(|m| m.flight != flight) {
-            self.marking = Some(Marking { flight, why, open: None, reply: None, drew: false });
+            self.marking = Some(Marking { flight, why, open: None, reply: None, drew: false, only_wiped: true });
         }
         if matches!(a, Action::Reply { near: None, .. }) {
             frame = self.store.latest().unwrap_or(frame);
@@ -2899,11 +2918,26 @@ impl Agent {
             }
             return true;
         }
+        m.only_wiped &= matches!(a, Action::Erase { .. });
+        let before = self.ink.watch.seen();
         let effect = match cmd {
             _ if shut => None,
             Some(c) => Some(self.ink.run(c)),
             None => None,
         };
+        if matches!(a, Action::Erase { .. })
+            && self.cfg.wipes_along()
+            && let Some(act) = self.acting.as_mut()
+        {
+            let now = self.ink.watch.seen();
+            act.wiped.extend(before.covers.iter().filter(|c| !now.covers.iter().any(|n| n.0 == c.0)).map(|c| c.1));
+            // the model knows what it has wiped itself, so that is no other picture than the one it has seen
+            for b in [&mut act.basis, &mut act.seen] {
+                if b.marks == before.rev {
+                    b.marks = now.rev;
+                }
+            }
+        }
         m.drew |= put.is_some() && effect.is_some() || effect == Some(Effect::Changed) && !matches!(a, Action::Erase { .. } | Action::ShowAgain { .. });
         let result = match effect {
             None if shut => "skipped: the user has closed it",
@@ -2938,6 +2972,13 @@ impl Agent {
         self.task.steps.push(Step { flight, private: a.private(), mark: true, made, words, call: call.unwrap_or_default(), ..Step::plain(id, &a.describe(), &label, result) });
         (self.task.engaged, self.task.touched) = (true, Instant::now());
         true
+    }
+
+    /// This answer has only wiped marks so far, and what it wants to do now does not concern a place that was hidden by them.
+    fn in_sight(&self, flight: u64, a: &Action, size: (u32, u32)) -> bool {
+        let (Some(f), Some(act)) = (self.flights.get(&flight), self.acting.as_ref().filter(|a| a.flight == flight)) else { return false };
+        let wiping = self.marking.as_ref().is_some_and(|m| m.flight == flight && m.only_wiped);
+        self.cfg.wipes_along() && wiping && !act.unseen(&a.clone().with_points(|p| f.basis.frame.to_desktop(p.0, p.1, size)))
     }
 
     /// Where to write if the model does not say: a calm place where nothing of ours is yet.
@@ -3062,6 +3103,9 @@ impl Agent {
             }
             self.forget_talk();
         }
+        if self.can_wait(why) && self.task.unseen.is_some() && now < self.task.last_heard + Duration::from_secs(2) {
+            return; // the question about these words brings the marks along
+        }
         self.look = None;
         if why == LOST {
             if self.looked > self.lost_since {
@@ -3138,6 +3182,9 @@ impl Agent {
             let (flight, part) = (a.flight, *part);
             a.closed = true;
             self.look_closer(flight, call, part);
+        } else if matches!(action, Action::Erase { .. }) && !a.closed && !paused && self.cfg.wipes_along() {
+            // the hand is on its way and goes by the marks as they were; the steps that follow do not need it, and it is told that it was left
+            self.log.ev("ignored", json!({"id": a.flight, "action": action.name()}));
         } else if a.closed || paused || !action.by_hand() {
             // drawing, waiting, finishing and questions to the user come after a look at what the steps have done;
             // and what follows them relies on them
@@ -3145,9 +3192,15 @@ impl Agent {
             a.closed = true;
         } else {
             let frame = &a.seen.frame;
-            a.queue.push_back(Queued { action: action.with_points(|p| frame.to_desktop(p.0, p.1, size)), call, target });
-            // what comes after the next picture is for the next answer
-            a.closed = last;
+            let (name, action) = (action.name(), action.with_points(|p| frame.to_desktop(p.0, p.1, size)));
+            if a.unseen(&action) {
+                self.log.ev("ignored", json!({"id": a.flight, "action": name}));
+                a.closed = true;
+            } else {
+                a.queue.push_back(Queued { action, call, target });
+                // what comes after the next picture is for the next answer
+                a.closed = last;
+            }
         }
         if self.acting.as_ref().is_some_and(|a| a.idle.is_some()) {
             return self.go_on_in_the_row();

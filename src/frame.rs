@@ -355,6 +355,11 @@ impl Settle {
     pub fn patient(quiet: Duration) -> Self {
         Self { first: Duration::from_millis(1500), quiet, max: Duration::from_millis(2500) }
     }
+
+    /// The same as the last step of an answer. `short`: whoever finds that this was too early waits once more, and patiently then.
+    pub fn after_a_step(quiet: Duration, short: bool) -> Self {
+        if short { Self { first: Duration::from_millis(800), quiet, max: Duration::from_millis(1000) } } else { Self::patient(quiet) }
+    }
 }
 
 /// Squares that were moving all by themselves just before something was done (a video, an animated wallpaper,

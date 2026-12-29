@@ -117,3 +117,127 @@ async fn on_a_plan_an_answer_that_only_waits_is_gone_on_from_as_well() {
     r.until("the break", |r| r.a.tails.is_empty()).await;
     assert!(r.a.head.is_none() && r.a.line_failures == 1);
 }
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_leaves_no_picture_behind() {
+    let mut r = alone("no-picture-left");
+    r.hear("打开记事本", 0.9, 0.9);
+    let id = r.flight();
+    r.reply(id, Action::Task { name: Some("记事本".into()), lasting: false });
+    // it came over the line, where it cannot be called off
+    r.a.flights.get_mut(&id).unwrap().abort = None;
+    r.a.drop_flights(|f| !f.quick);
+    assert!(r.a.tails.contains_key(&id), "its end may still come, and what it was about is kept for that");
+    r.a.on_model(id, (1920, 1080), ModelEv::Failed("连接已断开".into()));
+    assert!(r.a.tails.is_empty());
+    assert_eq!(r.a.line_failures, 0, "with more than one lane the others go on");
+}
+
+/// Something has been marked, and the look at whether it came out well is on its way.
+fn being_checked(name: &str) -> (Rig, u64) {
+    let mut r = alone(name);
+    r.hear("哪个是保存", 0.9, 0.9);
+    let id = r.flight();
+    r.answers(id, vec![draw("u1", Pen::Line, &[(300, 320), (380, 320)]), label("t1", 600, 400, "点这里保存"), Action::Wait { on: WaitFor::User }]);
+    assert_eq!(r.wait_for_question(), Some(REVIEW));
+    let id = r.flight();
+    (r, id)
+}
+
+#[tokio::test]
+async fn a_look_at_our_own_marks_is_dropped_when_the_user_wants_something() {
+    let (mut r, look) = being_checked("check-dropped");
+    r.hear("点一下设置", 0.9, 0.9);
+    let id = r.flight();
+    assert!(id != look && r.a.flights.values().filter(|f| !f.quick).count() == 1 && r.asked() == Some("speech"));
+    assert!(r.written().lines().any(|l| l.contains("\"given_up\"") && l.contains("\"check\"") && l.contains(REVIEW)), "{}", r.written());
+    r.reply(id, Action::Click { x: 100, y: 100 });
+    assert_eq!(r.presses().len(), 1);
+}
+
+#[tokio::test]
+async fn a_look_that_is_about_to_begin_waits_for_the_question_about_the_words() {
+    let (mut r, look) = being_checked("check-put-off");
+    r.a.drop_flights(|_| true);
+    r.a.look = Some((Instant::now() - Duration::from_secs(1), REVIEW));
+    r.a.task.engaged = true;
+    r.hear("点一下设置", 0.9, 0.1);
+    r.a.on_tick();
+    assert!(r.asked().is_none() && r.a.look.is_some());
+    later_on(&mut r, 2100);
+    r.a.on_tick();
+    assert!(r.asked().is_some_and(|w| w != REVIEW) && r.a.look.is_none() && r.flight() != look, "{:?}", r.asked());
+}
+
+#[tokio::test]
+async fn a_look_that_has_begun_to_put_something_right_is_not_taken_back() {
+    let (mut r, look) = being_checked("check-begun");
+    r.a.on_model(look, (1920, 1080), ModelEv::Growing { action: label("t1", 620, 420, "点") });
+    r.hear("点一下设置", 0.9, 0.9);
+    assert!(r.flight() == look && r.a.dirty);
+    r.answers(look, vec![label("t1", 620, 420, "点这里保存")]);
+    assert_eq!(r.asked(), Some("new words"), "and the words are not forgotten");
+}
+
+#[tokio::test]
+async fn any_other_question_is_waited_for() {
+    let mut r = alone("check-other");
+    r.hear("打开记事本", 0.9, 0.9);
+    let id = r.flight();
+    r.hear("，写上明天开会", 0.9, 0.9);
+    assert!(r.flight() == id && r.a.dirty && !r.written().contains("given_up"), "asking anew at every word starts later and hardly ends sooner");
+}
+
+#[tokio::test]
+async fn wiping_and_the_next_step_fit_into_one_answer() {
+    let marked = |name: &str| {
+        let (mut r, look) = being_checked(name);
+        r.answers(look, vec![Action::Done]);
+        r.hear("好，帮我点一下", 0.9, 0.9);
+        let id = r.flight();
+        (r, id)
+    };
+    let (erase, click) = (|id: &str| Action::Erase { id: id.into(), only: false }, |x, y| Action::Click { x, y });
+    let basis = |r: &Rig| r.jobs.try_iter().find_map(|j| if let Job::Do { action, basis, .. } = j { Some((action.describe(), basis.marks)) } else { None });
+    let (mut r, id) = marked("wipe-along");
+    r.reply(id, erase("t1"));
+    r.reply(id, erase("u1"));
+    r.reply(id, click(340, 300));
+    let now = r.a.ink.watch.rev();
+    assert_eq!(basis(&r), Some(("click(340, 300)".into(), now)), "the marks are as this answer has left them");
+    assert!(r.marks().is_empty(), "{:?}", r.marks());
+    assert_eq!(r.a.flights.keys().copied().collect::<Vec<_>>(), [id], "no question in between");
+    // where the text lay the model has not seen anything yet
+    let (mut r, id) = marked("wipe-under");
+    let [x0, y0, x1, y1] = r.area("t1");
+    r.answers(id, vec![erase("all"), click((x0 + x1) / 2, (y0 + y1) / 2)]);
+    assert!(basis(&r).is_none() && r.asked() == Some("next step"));
+    // nor does a later step of the same answer go there
+    let (mut r, id) = marked("wipe-under-later");
+    r.reply(id, erase("all"));
+    r.reply(id, click(100, 100));
+    r.reply(id, click((x0 + x1) / 2, (y0 + y1) / 2));
+    assert!(r.presses().len() == 1 && r.a.acting.as_ref().unwrap().queue.is_empty() && r.a.acting.as_ref().unwrap().closed);
+    // somebody else has changed the marks as well: that the model does not know
+    let (mut r, id) = marked("wipe-closed");
+    r.a.ink.run(Cmd::Erase { which: "t1".into() });
+    r.reply(id, erase("u1"));
+    r.reply(id, click(340, 300));
+    assert_ne!(basis(&r).unwrap().1, r.a.ink.watch.rev());
+    // wiped too late, it is left, and the steps after it are done all the same
+    let (mut r, id) = marked("wipe-late");
+    r.reply(id, click(340, 300));
+    r.reply(id, erase("t1"));
+    r.reply(id, click(100, 100));
+    let a = r.a.acting.as_ref().unwrap();
+    assert!(a.queue.len() == 1 && !a.closed && !r.marks().is_empty());
+    // a new mark still has to be looked at first
+    let (mut r, id) = marked("wipe-and-draw");
+    r.answers(id, vec![erase("t1"), label("t2", 900, 400, "这里"), click(340, 300)]);
+    assert!(basis(&r).is_none());
+    // DeepSeek does one after the other
+    let (mut r, id) = marked("wipe-deepseek");
+    r.a.cfg.provider.api = crate::config::Api::DeepSeek;
+    r.answers(id, vec![erase("t1"), click(340, 300)]);
+    assert!(basis(&r).is_none() && r.asked() == Some("next step"));
+}

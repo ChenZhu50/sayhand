@@ -2222,6 +2222,7 @@ async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<
         grip: Default::default(),
         search: false,
         eager: false,
+        short: false,
     };
     let tx = r.a.tx.clone();
     std::thread::spawn(move || executor.run(jobs, move |o| drop(tx.send(Ev::Executed(o)))));
@@ -3385,18 +3386,31 @@ async fn live_decisions_newer_negative_cannot_be_overwritten_by_a_late_positive(
 }
 
 #[tokio::test]
-async fn live_decisions_prefix_does_not_judge_or_authorize_the_newer_words() {
+async fn live_decisions_prefix_starts_the_work_without_judging_the_newer_words() {
     let mut r = rig("live-source-prefix");
     r.a.cfg.model.quick = false;
     live_heard(&mut r, "a", "打开记事本");
     let prefix = r.a.task.heard.len();
     live_heard(&mut r, "b", "，不是让你真的打开");
     live_decided(&mut r, "a", 0.99, 0.98);
-    assert_eq!(r.a.task.judged, prefix);
-    assert_eq!(r.a.task.addressed, 0.0);
-    assert!(r.a.flights.is_empty() && r.presses().is_empty());
+    assert_eq!((r.a.task.judged, r.a.task.addressed), (prefix, 0.99));
+    assert!(r.asked().is_some() && r.presses().is_empty());
+    let id = r.flight();
+    assert_eq!(r.a.flights[&id].known.heard, r.a.task.heard.len(), "the model reads the newer words, too");
     live_decided(&mut r, "b", 0.05, 0.01);
-    assert_eq!(r.a.task.judged, r.a.task.heard.len());
+    assert_eq!((r.a.task.judged, r.a.task.addressed), (r.a.task.heard.len(), 0.05));
+    assert_eq!(looking(&r), 1, "and is not asked again");
+}
+
+/// In real recordings a decision comes about 0.1 s after its words, and the last piece of a sentence does not always get one of its own.
+#[tokio::test]
+async fn live_decisions_request_is_not_lost_when_more_words_come_before_its_decision() {
+    let mut r = rig("live-source-overtaken");
+    r.a.cfg.model.quick = false;
+    live_heard(&mut r, "a", "帮我打开记事本");
+    live_heard(&mut r, "b", "。");
+    live_decided(&mut r, "a", 0.99, 0.98);
+    assert_eq!(r.asked(), Some("speech"));
 }
 
 #[tokio::test]

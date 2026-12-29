@@ -435,6 +435,18 @@ impl Config {
         })
     }
 
+    /// The model wipes its marks and goes on in the same answer: wiping is one of the steps of `act` then. GPT makes one function call an answer,
+    /// whatever it is told: 300 of 312 times it did nothing but wipe, and was asked once more for the rest. DeepSeek is used to doing one after
+    /// the other.
+    pub fn wipes_along(&self) -> bool {
+        self.provider.api == Api::OpenAi
+    }
+
+    /// What a step opens or loads is looked at early. DeepSeek waits in a way of its own.
+    pub fn looks_early(&self) -> bool {
+        self.provider.api == Api::OpenAi
+    }
+
     /// The microphone is always open, and what is said is written down by the transcription service at every pause.
     pub fn hears_all(&self) -> bool {
         self.provider.live.eq_ignore_ascii_case(DEEPSEEK)

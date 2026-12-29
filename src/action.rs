@@ -1,7 +1,9 @@
 //! What the model may ask for, and how to read it while its arguments are still streaming in.
 use crate::annotate::{self, Look, Stay};
+use crate::frame::Settle;
 use crate::prompts::{Case, Prompts};
 use serde_json::{Map, Value, json};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WaitFor {
@@ -289,6 +291,12 @@ impl Action {
         }
     }
 
+    /// Every place on the screen it goes to.
+    pub fn places(&self) -> impl Iterator<Item = (i32, i32)> {
+        let to = if let Self::Drag { to, .. } = self { Some(*to) } else { None };
+        self.point().into_iter().chain(to)
+    }
+
     /// The same step with its points put somewhere else.
     pub fn with_points(mut self, put: impl Fn((i32, i32)) -> (i32, i32)) -> Self {
         if let Self::Click { x, y } | Self::DoubleClick { x, y } | Self::RightClick { x, y } | Self::Move { x, y } | Self::Scroll { x, y, .. } | Self::Drag { x, y, .. } =
@@ -519,6 +527,13 @@ pub fn fields(s: &str) -> Fields {
     }
 }
 
+/// How long is waited for what a step opens or loads, in seconds, wherever a text says so.
+fn how_long(about: &str, short: bool) -> String {
+    let s = Settle::after_a_step(Duration::ZERO, short);
+    let seconds = |d: Duration| ((d.as_millis() as f64 / 100.0).round() / 10.0).to_string();
+    about.replace("{first}", &seconds(s.first)).replace("{most}", &seconds(s.max))
+}
+
 /// What each function is for is written in tools.toml. For marks and answers the points or the text come last, so drawing and writing can
 /// start while they arrive.
 pub fn tools(p: &Prompts, case: Case) -> Value {
@@ -547,7 +562,7 @@ pub fn tools(p: &Prompts, case: Case) -> Value {
         json!({"type": "function", "name": name, "description": p.tool(name), "strict": true,
             "parameters": {"type": "object", "properties": props, "required": required, "additionalProperties": false}})
     };
-    let steps: Vec<Value> = STEPS.iter().filter(|&&name| name != WATCH || case.film).map(|&name| {
+    let mut steps: Vec<Value> = STEPS.iter().filter(|&&name| name != WATCH || case.film).map(|&name| {
         let fields = match name {
             "scroll" => json!({"x": int, "y": int, "direction": {"type": "string", "enum": ["up", "down"]}, "notches": int}),
             "drag" | WATCH => json!({"x": int, "y": int, "to_x": int, "to_y": int}),
@@ -567,9 +582,13 @@ pub fn tools(p: &Prompts, case: Case) -> Value {
         props.extend(fields.as_object().expect("object").clone());
         let required: Vec<_> = props.keys().cloned().collect();
         // the function `wait` can wait for more than the step can
-        let about = p.tool(if name == "wait" { "act_wait" } else { name });
+        let about = if name == "wait" { how_long(p.tool("act_wait"), case.short_wait) } else { p.tool(name).into() };
         json!({"type": "object", "description": about, "properties": props, "required": required, "additionalProperties": false})
     }).collect();
+    if case.wipe_step {
+        // the marks go first, so it is offered first
+        steps.insert(0, json!({"type": "object", "description": p.tool("act_erase"), "properties": {"do": {"type": "string", "enum": ["erase"]}, "id": mark}, "required": ["do", "id"], "additionalProperties": false}));
+    }
     let mut act = f(ACT, json!({"steps": {"type": "array", "items": {"anyOf": steps}}}));
     if case.film {
         act["description"] = json!(format!("{}{}", p.tool(ACT), p.tool("act_film")));
@@ -599,6 +618,9 @@ pub fn tools(p: &Prompts, case: Case) -> Value {
         f("erase", json!({"id": mark})),
         f("wait", json!({"for": {"type": "string", "enum": ["user", "step", "screen"]}})),
     ]);
+    if case.wipe_step {
+        all.retain(|f| f["name"] != "erase");
+    }
     if case.screens {
         all.push(f("switch_display", json!({"screen": int})));
     }
@@ -742,6 +764,18 @@ mod tests {
     }
 
     #[test]
+    fn the_model_is_told_how_long_is_waited() {
+        use crate::prompts::Prompts;
+        let text = "{first} 秒，最多 {most} 秒";
+        assert_eq!((how_long(text, false), how_long(text, true)), ("1.5 秒，最多 2.5 秒".into(), "0.8 秒，最多 1 秒".into()));
+        assert_eq!(how_long("大约 1.5 秒", true), "大约 1.5 秒", "whoever has written it anew keeps the own words");
+        for short in [false, true] {
+            let all = tools(&Prompts::default(), Case { short_wait: short, ..Case::default() }).to_string();
+            assert!(!all.contains("{first}") && !all.contains("{most}") && all.contains(if short { "大约 0.8 秒" } else { "大约 1.5 秒" }));
+        }
+    }
+
+    #[test]
     fn a_list_of_steps_is_read_as_it_arrives() {
         let all = r#"{"steps":[{"do":"click","x":1,"y":2},{"do":"type_text","text":"a}]{\"[b"}, {"do":"pause","ms":30}]}"#;
         let whole = [r#"{"do":"click","x":1,"y":2}"#, r#"{"do":"type_text","text":"a}]{\"[b"}"#, r#"{"do":"pause","ms":30}"#];
@@ -840,6 +874,11 @@ mod tests {
         for n in ["reply", "draw", "label", "edit_text", "move_mark", "erase", "restyle"] {
             assert!(names(false).contains(&n.into()), "{n}");
         }
+        // where wiping is a step, it is no function of its own, and it comes first
+        let wiping = tools(p, Case { wipe_step: true, ..case(false) });
+        assert!(wiping.as_array().unwrap().iter().all(|t| t["name"] != "erase") && wiping.as_array().unwrap().len() == names(false).len() - 1);
+        let first = &wiping[0]["parameters"]["properties"]["steps"]["items"]["anyOf"][0];
+        assert_eq!((&first["properties"]["do"]["enum"][0], &first["required"]), (&json!("erase"), &json!(["do", "id"])));
         let quick = |m, r| quick_tools(p, m, r).as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(quick(false, false), ["open_app", "wait"], "nothing to wipe and nothing to repeat");
         assert_eq!(quick(true, true), ["open_app", "erase", "show_again", "wait"]);

@@ -2,6 +2,9 @@
 //! conversation may go on from it.
 use super::*;
 
+/// Why an answer is given up: it was only a look at our own marks.
+const CHECK: &str = "check";
+
 /// An answer nobody waits for any more, and that is still being given.
 pub(super) struct Tail {
     pub(super) known: Known,
@@ -27,6 +30,33 @@ impl Agent {
         }
     }
 
+    /// The answers that are waited for can still be given up: nothing has come of any of them yet.
+    fn nothing_yet(&self) -> bool {
+        let mut open = self.flights.values().filter(|f| !f.quick).peekable();
+        open.peek().is_some() && open.all(|f| !(f.got || f.used || f.won || f.ahead.is_some() || f.unsure.is_some()))
+    }
+
+    /// A look at our own marks is nothing the user is waiting for. The next question brings the marks along, so it takes the place of the look.
+    /// Where several questions are asked at a time nobody has to wait for it.
+    pub(super) fn can_wait(&self, why: &str) -> bool {
+        self.cfg.model.max_parallel == 1 && matches!(why, REVIEW | TIDY)
+    }
+
+    /// Something is to be asked while the answer to another question is still on its way. True: that one was only about our marks, and it was
+    /// given up.
+    pub(super) fn give_way(&mut self, why: &'static str) -> bool {
+        let only_looks = self.nothing_yet() && self.flights.values().all(|f| f.quick || self.can_wait(f.why));
+        if !only_looks || self.acting.is_some() || after_marks(why) || self.picture().is_none() {
+            return false;
+        }
+        if self.flights.values().any(|f| f.why == TIDY) {
+            // nobody has looked, so there is one look more left
+            self.tidy.0 = (self.tidy.0 + 1).min(TIDY_AFTER.len());
+        }
+        self.drop_for(CHECK, |f| !f.quick);
+        true
+    }
+
     /// Something of such an answer.
     pub(super) fn too_late(&mut self, id: u64, e: ModelEv) {
         match e {
@@ -40,7 +70,8 @@ impl Agent {
                 }
             }
             ModelEv::Failed(_) => {
-                if self.one_lane() && self.tails.remove(&id).is_some() {
+                // with it goes the picture it was about, which is large
+                if self.tails.remove(&id).is_some() && self.one_lane() {
                     // the answer before it is gone as well
                     self.line_failed();
                 }
