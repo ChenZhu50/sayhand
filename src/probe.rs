@@ -18,6 +18,7 @@ use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -54,7 +55,7 @@ pub struct Found {
     pub thinks: bool,
     /// A line can be left open, on which it remembers what was said.
     pub line: bool,
-    /// How long the last answer took.
+    /// How long an answer takes: see `pace`.
     pub ms: u64,
 }
 
@@ -85,6 +86,9 @@ const FILE: &str = "found.json";
 
 /// Keep what was found out about this model at this address. `kind`: what it is used for.
 pub fn keep_in(dir: &Path, kind: &str, url: &str, model: &str, found: &impl Serialize) -> Result<()> {
+    // two at once: the later one would not know what the other has just written
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(FILE);
     let mut all = everything(&path);
     all.insert(name(kind, url, model), serde_json::to_value(found)?);
@@ -275,6 +279,12 @@ impl Seen {
     fn good(&self) -> bool {
         self.right() >= 2
     }
+}
+
+/// How long an answer takes, from two of them. When a service has a bad moment, one takes far longer than usual, and none ever takes far less.
+/// One without thinking says nothing about those with it.
+fn pace(first: &Seen, next: &Seen) -> u64 {
+    if first.thought.is_some() == next.thought.is_some() { first.ms.min(next.ms) } else { next.ms }
 }
 
 /// What goes along with a question.
@@ -576,7 +586,7 @@ impl Service<'_> {
         let (places, aims) = aims.unwrap_or_default();
         let large = next.size == TRIED && next.aim().is_some_and(|a| a.1);
         let thinks = next.thought.is_some();
-        Ok(Found { address: address.into(), manner: m, places, aims, large, thinks, line: false, ms: next.ms })
+        Ok(Found { address: address.into(), manner: m, places, aims, large, thinks, line: false, ms: pace(&seen, &next) })
     }
 
     /// It has not thought about so easy a question. About a harder one it might, so it is told not to, if it listens to any of the words.

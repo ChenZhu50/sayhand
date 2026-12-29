@@ -8,7 +8,7 @@ use crate::audio::{self, AudioEv, Source};
 use crate::auth::Auth;
 use crate::overlay::scaling;
 use crate::ui::t;
-use crate::{chatgpt, hearing, keys, level_meter, probe, prompts, tray};
+use crate::{chatgpt, hearing, keys, level_meter, offers, probe, prompts, tray};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -429,6 +429,12 @@ impl Window {
                 let _ = unsafe { KillTimer(Some(self.hwnd), AGAIN) };
                 self.state();
                 let _ = self.fit(m["scale"].as_f64().unwrap_or(1.0));
+                let (tell, app) = (self.teller(), self.app.clone());
+                self.app.runtime.spawn(async move {
+                    if called_anew(&app).await {
+                        tell(News::Say(json!({"say": "full", "services": services(&app)})));
+                    }
+                });
             }
             // there is something to see now
             "drawn" => {
@@ -503,13 +509,17 @@ impl Window {
                     a.abort();
                 }
                 let (Some(side), n, app, [id, url, key]) = (side, m["n"].clone(), self.app.clone(), ["id", "url", "key"].map(|k| s(k).to_string())) else { return };
-                self.asking = Some(self.later(async move { json!({"say": "models", "n": n, "names": offered(&app, side, &id, &url, &key).await}) }));
+                self.asking = Some(self.later(async move { json!({"say": "models", "n": n, "names": offered(&app, side, &id, &url, &key).await.into_iter().map(|o| [o.id, o.full]).collect::<Vec<_>>()}) }));
             }
             "use" => {
                 let Some(side) = side else { return };
                 let first = !self.app.accounts().ready();
                 match self.app.accounts().enter(side, s("id"), s("name"), s("url"), s("key"), s("model")) {
                     Ok(id) => {
+                        // only to be shown: it works without
+                        if let Some(full) = m["full"].as_str() {
+                            let _ = offers::keep(s("url"), s("model"), full);
+                        }
                         let mut done = connected(&self.app, self.mics.as_deref().unwrap_or_default(), side, Who::Custom, first);
                         done["id"] = id.into();
                         self.say(&done);
@@ -651,13 +661,34 @@ fn tested(ok: bool, text: &str, bad: &str) -> Value {
 }
 
 /// The models a service of the user's own says it has. Empty: it does not say, or does not answer.
-async fn offered(app: &App, side: Side, id: &str, url: &str, key: &str) -> Vec<String> {
+async fn offered(app: &App, side: Side, id: &str, url: &str, key: &str) -> Vec<offers::Offer> {
     let (Ok(key), Ok(http)) = (app.accounts().key_for(id, url, key), crate::vision::client()) else { return vec![] };
     let auth = key.map(Auth::Key);
     match side {
         Side::Work => probe::offers(&http, url, auth.as_ref()).await,
         Side::Hear => hearing::offers(&http, url, auth.as_ref()).await,
     }
+}
+
+/// Ask the services of the user's own what they call the models that are used there: the same id may be a newer version than the last time.
+/// Those whose ids say everything are not asked again. Returns whether there is something new.
+async fn called_anew(app: &App) -> bool {
+    let Ok(http) = crate::vision::client() else { return false };
+    let mut new = false;
+    for x in services(app).as_array().into_iter().flatten() {
+        let s = |k: &str| x[k].as_str().unwrap_or_default();
+        let models: Vec<&str> = [s("work"), s("hear")].into_iter().filter(|m| !m.is_empty() && offers::kept(s("url"), m).is_none_or(|full| !full.is_empty())).collect();
+        if models.is_empty() {
+            continue;
+        }
+        let Ok(key) = app.accounts().key_for(s("id"), s("url"), "") else { continue };
+        for o in offers::all(&http, s("url"), key.map(Auth::Key).as_ref()).await.iter().filter(|o| models.contains(&o.id.as_str())) {
+            if offers::kept(s("url"), &o.id).as_ref() != Some(&o.full) {
+                new |= offers::keep(s("url"), &o.id, &o.full).is_ok();
+            }
+        }
+    }
+    new
 }
 
 /// Try a service of the user's own: a few small questions, and what comes of them in one sentence.
@@ -717,10 +748,23 @@ fn state_of(app: &App, mics: &[String]) -> Value {
     let mut s = app.accounts().state(mics);
     s["first"] = app.guiding().into();
     s["page"] = (*WANTED.lock().unwrap()).into();
-    for x in s["services"].as_array_mut().into_iter().flatten() {
-        x["after"] = app.accounts().after(x["id"].as_str().unwrap_or_default());
-    }
+    s["services"] = more(app, s["services"].take());
     s
+}
+
+fn services(app: &App) -> Value {
+    more(app, app.accounts().state(&[])["services"].take())
+}
+
+/// What the page shows of the services besides what is in the settings.
+fn more(app: &App, mut services: Value) -> Value {
+    for x in services.as_array_mut().into_iter().flatten() {
+        let full = |side: &str| offers::kept(x["url"].as_str().unwrap_or_default(), x[side].as_str().unwrap_or_default()).unwrap_or_default();
+        let full = json!({"work": full("work"), "hear": full("hear")});
+        x["after"] = app.accounts().after(x["id"].as_str().unwrap_or_default());
+        x["full"] = full;
+    }
+    services
 }
 
 /// The same name twice is of no use: the settings know them by their names.

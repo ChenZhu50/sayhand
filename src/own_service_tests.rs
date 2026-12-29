@@ -142,7 +142,8 @@ async fn a_task_that_takes_a_plan_is_thought_about_first() {
     let small = q.iter().find(|q| q["tools"].is_null()).expect("a small question of its own");
     assert!(small.to_string().contains("他说：查一下明天去上海的高铁") && !small.to_string().contains("image"), "{small}");
     assert!(r.written().contains("\"hard\":true") && r.written().contains("\"think\":true"), "{}", r.written());
-    assert!(newest(q.iter().rfind(|q| q["tools"].is_array()).unwrap()).contains("先把整条路想一遍"));
+    // the plain question that was given up for it may arrive after it
+    assert!(q.iter().any(|q| q["tools"].is_array() && newest(q).contains("先把整条路想一遍")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -162,4 +163,18 @@ async fn what_came_of_it_is_written_down_once_it_is_over() {
     assert!(last.to_string().contains("用户说的：把三家的报价填进表里") && !last.to_string().contains("image"), "{last}");
     let today = chrono::Local::now().date_naive();
     assert!(m.told(today, today, today).contains("三家报价填进了 报价.xlsx"), "{}\n{}", m.told(today, today, today), r.written());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_is_not_waited_for_as_long_as_on_the_bad_day_it_was_tried() {
+    let mut r = held("own-pace", None);
+    own(&mut r, Places::Thousandths, vec![calls(&[("done", json!({}))])], says("")).await;
+    let slow = Service::new(&r.a.vision.line.as_ref().unwrap().service().unwrap().address, Manner::new(Format::Chat), (Places::Thousandths, false), false, 12_511);
+    let v = Arc::make_mut(&mut r.a.vision);
+    v.line = v.line.take().map(|l| l.at_service(Some(Arc::new(slow))));
+    let usual = Duration::from_millis(2500);
+    assert_eq!(r.a.vision.silence(usual), Duration::from_millis(50_044));
+    r.type_in("点一下中间");
+    r.until("the end", |r| r.a.task.finished.is_some()).await;
+    assert!(r.a.vision.silence(usual) < Duration::from_secs(10), "one answer has shown that it is quicker");
 }

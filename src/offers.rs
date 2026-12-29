@@ -4,7 +4,10 @@
 //! Left out is only what the service itself says is made for something else. Most tell nothing but the names; then all of them are offered,
 //! and those that sound like something else come last. Whether a model really can do it is found out by trying, see `probe` and `hearing`.
 use crate::auth::Auth;
+use crate::key::Safe;
+use crate::probe::{keep_in, kept_in};
 use crate::wire::{self, Format, Manner};
+use anyhow::{Context, Result};
 use reqwest::{Url, header::HeaderValue};
 use serde_json::Value;
 use std::cmp::Reverse;
@@ -31,19 +34,43 @@ enum Pages {
     Numbers,
 }
 
+/// A model that can be chosen. `id`: what it is asked for by. `full`: what the service calls it, where the id leaves out which version it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Offer {
+    pub id: String,
+    pub full: String,
+}
+
+const FULL: &str = "full";
+
+/// Remember what the service calls this model, to show it. Empty: its id says everything.
+pub fn keep(url: &str, model: &str, full: &str) -> Result<()> {
+    keep_in(Safe::usual().context("找不到用户文件夹")?.folder(), FULL, url, model, &full)
+}
+
+/// None: the service has not been asked yet. The same id may be a newer version by now.
+pub fn kept(url: &str, model: &str) -> Option<String> {
+    kept_in(Safe::usual()?.folder(), FULL, url, model)
+}
+
 /// The names of all the models there, as the service sorts them.
 pub async fn models(http: &reqwest::Client, written: &str, auth: Option<&Auth>) -> Vec<String> {
-    told(http, written, auth).await.iter().map(|m| m.id.clone()).collect()
+    all(http, written, auth).await.into_iter().map(|m| m.id).collect()
+}
+
+/// All of them, whatever they are made for.
+pub async fn all(http: &reqwest::Client, written: &str, auth: Option<&Auth>) -> Vec<Offer> {
+    told(http, written, auth).await.into_iter().map(|m| Offer { id: m.id, full: m.full }).collect()
 }
 
 /// Those that may be able to work on a screen, the likely ones first.
-pub async fn for_work(http: &reqwest::Client, written: &str, auth: Option<&Auth>) -> Vec<String> {
+pub async fn for_work(http: &reqwest::Client, written: &str, auth: Option<&Auth>) -> Vec<Offer> {
     let able = |m: &Told| ![m.sees, m.calls, m.writes].contains(&Some(false)) && !NO_WORKER.contains(&m.kind.as_str());
     sorted(told(http, written, auth).await.into_iter().filter(able), |name| [&ELSE[..], &SOUNDS, &WRITES_DOWN].iter().any(|w| named(name, w)) as u8)
 }
 
 /// Those that may be able to write down what is said, the likely ones first.
-pub async fn for_speech(http: &reqwest::Client, written: &str, auth: Option<&Auth>) -> Vec<String> {
+pub async fn for_speech(http: &reqwest::Client, written: &str, auth: Option<&Auth>) -> Vec<Offer> {
     let able = |m: &Told| ![m.hears, m.writes].contains(&Some(false)) && !NO_WORKER[..6].contains(&m.kind.as_str());
     sorted(told(http, written, auth).await.into_iter().filter(able), |name| match () {
         _ if named(name, &WRITES_DOWN) => 0,
@@ -53,10 +80,17 @@ pub async fn for_speech(http: &reqwest::Client, written: &str, auth: Option<&Aut
     })
 }
 
-fn sorted(all: impl Iterator<Item = Told>, rank: impl Fn(&str) -> u8) -> Vec<String> {
-    let mut all: Vec<(u8, Vec<Bit>, String)> = all.map(|m| (rank(&m.id), bits(&m.id), m.id)).collect();
-    all.sort();
-    all.into_iter().map(|a| a.2).collect()
+fn sorted(all: impl Iterator<Item = Told>, rank: impl Fn(&str) -> u8) -> Vec<Offer> {
+    let mut all: Vec<_> = all.map(|m| ((rank(&m.id), bits(&m.id), m.id.clone()), m)).collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all.into_iter().map(|(_, m)| Offer { id: m.id, full: m.full }).collect()
+}
+
+/// The name, if there is a number in it that the id does not have: "deepseek-flash" is "DeepSeek-V4.1-Flash" there. Otherwise it is only the
+/// same in other letters.
+fn fuller(id: &str, name: &str) -> String {
+    let numbers = |s: &str| s.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).map(String::from).collect::<HashSet<_>>();
+    if numbers(name).is_subset(&numbers(id)) { String::new() } else { name.split_whitespace().collect::<Vec<_>>().join(" ") }
 }
 
 /// A part of a name. What belongs together stands together, and of two versions the higher one comes first.
@@ -88,6 +122,7 @@ fn named(id: &str, words: &[&str]) -> bool {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Told {
     id: String,
+    full: String,
     kind: String,
     sees: Option<bool>,
     hears: Option<bool>,
@@ -105,6 +140,8 @@ fn read(m: &Value) -> Option<Told> {
     let can = &m["capabilities"];
     Some(Told {
         id: id.into(),
+        // Anthropic, Gemini; all the others
+        full: ["display_name", "name"].iter().find_map(|k| m[*k].as_str()).map_or(String::new(), |name| fuller(id, name)),
         kind: m["type"].as_str().unwrap_or("").to_lowercase(),
         // Kimi, Anthropic, Mistral
         sees: has(&goes_in, &["image", "vision"]).or(m["supports_image_in"].as_bool()).or(can["image_input"]["supported"].as_bool()).or(can["vision"].as_bool()),

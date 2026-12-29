@@ -7,7 +7,7 @@
 <!-- The inside of the settings window. src/settings_window.rs puts the pictures in and shows it; nothing here is loaded from the network.
      The page keeps no settings: it draws what the program tells it (state) and sends back what was pressed (tell). -->
 <style>
-:root{--bg:#fcfcfd;--ink:#22252d;--sub:#646771;--line:#e6e7ea;--soft:#f1f2f4;--btn:#2c303a;--bad:#b3261e;--out:cubic-bezier(.22,.9,.28,1);--spring:cubic-bezier(.3,1.35,.45,1)}
+:root{--bg:#fcfcfd;--ink:#22252d;--sub:#646771;--line:#e6e7ea;--soft:#f1f2f4;--over:#e5e7ec;--down:#d9dce2;--btn:#2c303a;--bad:#b3261e;--out:cubic-bezier(.22,.9,.28,1);--spring:cubic-bezier(.3,1.35,.45,1)}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;overflow:hidden;background:var(--bg)}
 body{font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:15px;line-height:1.6;color:var(--ink);user-select:none;cursor:default}
@@ -42,7 +42,8 @@ main.back>:not(header){--from:-18px}
 .said span{display:inline-flex;align-items:center;gap:6px;animation:up .32s var(--out)}
 @keyframes up{from{opacity:0;transform:translateY(6px)}}
 .rows{border-top:1px solid var(--line);flex:none}
-.rows.many{overflow:hidden auto;flex:0 1 auto;min-height:56px;scrollbar-width:thin;scrollbar-color:#d5d7dc transparent}
+/* what lights up under the pointer is wider than the row, so there has to be room for it */
+.rows.many{margin:0 -14px;padding:0 14px;border-top:0;background:linear-gradient(var(--line) 0 0) 14px 0/calc(100% - 28px) 1px no-repeat;overflow:hidden auto;flex:0 1 auto;min-height:56px;scrollbar-width:thin;scrollbar-color:#d5d7dc transparent}
 .row{position:relative;display:flex;align-items:center;gap:14px;width:100%;min-height:58px;padding:6px 0;border-bottom:1px solid var(--line);font-size:16px}
 .row>*{position:relative}
 .rows.close .row{min-height:48px;padding:3px 0}
@@ -53,10 +54,13 @@ main.back>:not(header){--from:-18px}
 .row>:first-child{flex:none}
 .row .fill{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .note{flex:1;min-width:0;text-align:right;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-button.row::before{content:"";position:absolute;inset:3px -14px;border-radius:12px;background:var(--soft);opacity:0;transition:opacity .25s}
-button.row:hover::before{opacity:.6}
-button.row:active::before{opacity:1;background:#e6e8ec;transition:none}
+/* every row that can be pressed is one piece, from one end to the other */
+button.row::before,.who>button:first-child::before{content:"";position:absolute;inset:3px -14px;border-radius:12px;transition:background .15s}
+button.row:not(:disabled):hover::before,.who:hover>button:first-child:not(:disabled)::before{background:var(--over)}
+button.row:not(:disabled):active::before,.who>button:first-child:not(:disabled):active::before{background:var(--down);transition:none}
 button.row:active>*{transform:scale(.985)}
+button.row:focus-visible,.who>button:first-child:focus-visible{outline:none}
+button.row:focus-visible::before,.who>button:first-child:focus-visible::before{outline:2px solid var(--ink);outline-offset:-2px}
 .tick path{stroke-dasharray:20;stroke-dashoffset:0}
 .new .tick path{animation:tick .34s .06s var(--out) backwards}
 @keyframes tick{from{stroke-dashoffset:20}}
@@ -69,10 +73,12 @@ button.row:active>*{transform:scale(.985)}
 .thumb{position:absolute;top:3px;left:3px;width:var(--c);height:38px;border-radius:10px;background:var(--btn);box-shadow:0 2px 6px rgba(20,24,34,.2);transition:transform .34s var(--spring)}
 .seg:active .thumb{height:36px;top:4px}
 .go{width:100%;min-height:52px;border-radius:14px;background:var(--btn);color:#fff;font-size:16px;text-align:center;transition:background .2s,transform .12s;flex:none}
-.go:hover{background:#3a3f4b}
+.go:hover{background:#454b59}
 .go:active{transform:scale(.975);background:#1c1f27}
 .go:disabled{background:var(--soft);color:var(--sub);transform:none}
 .go.plain{background:var(--soft);color:var(--ink)}
+.go.plain:hover{background:var(--over)}
+.go.plain:active{background:var(--down)}
 .txt{min-height:44px;color:var(--sub);font-size:14px;transition:color .15s,transform .12s}
 .txt:hover{color:var(--ink)}
 .txt:active{transform:scale(.95)}
@@ -101,25 +107,26 @@ input::-ms-reveal{display:none}
 /* the two things there are to choose: whose hand and whose ear */
 .cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:none}
 .card{position:relative;height:122px;padding:13px 16px 14px;border:1.5px solid transparent;border-radius:18px;background:var(--soft);display:flex;flex-direction:column;min-width:0;transition:background .25s,transform .14s}
-.card:hover{background:#eaecef}
+.card:hover{background:var(--over)}
 .card:active{transform:scale(.97)}
 .card .top{display:flex;justify-content:space-between;align-items:flex-start;font-size:14px;color:var(--sub);margin-bottom:auto}
 .card .top svg{color:var(--ink)}
 .card b,.card small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card b{font-weight:400;font-size:20px;line-height:1.35}
+.card b.long{font-size:16px;line-height:1.3;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .card small,.tiny{font-size:13px;color:var(--sub)}
 .card.miss{background:none;border:1.5px dashed #a9adb7}
-.card.miss:hover{background:#f6f7f8}
+.card.miss:hover{background:var(--soft)}
 .card.miss .top svg{color:#a9adb7}
 /* an account: what it is, whose it is, and beside it the way to another one */
-.who{display:flex;align-items:center;gap:12px;min-height:66px;border-bottom:1px solid var(--line);font-size:16px}
-.who>button:first-child{position:relative;flex:1;min-width:0;min-height:58px;display:flex;flex-direction:column;justify-content:center;line-height:1.45}
-.who>button:first-child::before{content:"";position:absolute;inset:0 -14px;border-radius:12px;background:var(--soft);opacity:0;transition:opacity .25s}
-.who>button:first-child:not(:disabled):hover::before{opacity:.6}
-.who>button:first-child:not(:disabled):active::before{opacity:1;transition:none}
+.who{position:relative;display:flex;align-items:center;gap:12px;min-height:66px;border-bottom:1px solid var(--line);font-size:16px}
+.who>button:first-child{flex:1;min-width:0;min-height:58px;display:flex;flex-direction:column;justify-content:center;line-height:1.45}
 .who>button:first-child>*{position:relative;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.who .txt{padding:0 4px}
-.who .to{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--sub);pointer-events:none}
+.who>*{pointer-events:none}
+.who>button{pointer-events:auto}
+.who .txt{position:relative;min-height:36px;padding:0 10px;border-radius:10px;transition:color .15s,background .15s,transform .12s}
+.who .txt:hover{background:var(--down)}
+.who .to{position:relative;display:flex;align-items:center;gap:8px;font-size:14px;color:var(--sub)}
 .note1{margin:18px 0 0;font-size:14px;color:var(--sub);line-height:1.55}
 .form{margin-top:18px;display:grid;gap:10px;flex:none}
 .form .field{margin:0;padding-left:16px}
@@ -130,10 +137,11 @@ input::-ms-reveal{display:none}
 .field .turn{padding:0 14px 0 6px;pointer-events:none}
 .pop.names{left:0;right:0;top:calc(100% + 6px);max-height:none}
 .pop.names div{display:flex;align-items:center;gap:10px;min-height:40px;padding:8px 12px;border-radius:10px;font-size:15px;line-height:1.4}
-.pop.names div.at{background:var(--soft)}
-.pop.names div:active{background:#e3e5e9}
+.pop.names div.at{background:var(--over)}
+.pop.names div:active{background:var(--down)}
 .names .is{flex:1;min-width:0;overflow-wrap:anywhere}
 .names .of{color:var(--sub)}
+.names .tiny{display:block}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px;flex:none}
 .go.plain.sure{color:var(--bad)}
 .none{margin:12px 0 0 2px;font-size:13px;color:var(--sub)}
@@ -153,8 +161,8 @@ input::-ms-reveal{display:none}
 /* the list of microphones lies above what comes below it */
 .pop{position:absolute;z-index:3;left:22px;right:22px;max-height:248px;overflow-y:auto;padding:6px;border-radius:16px;background:#fff;box-shadow:0 0 0 .5px rgba(24,28,38,.18),0 18px 46px rgba(24,28,38,.2);animation:pop .3s var(--spring);transform-origin:50% 0;scrollbar-width:thin;scrollbar-color:#d5d7dc transparent}
 .pop button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:0 14px;border-radius:11px;font-size:15px;transition:background .15s}
-.pop button:hover{background:var(--soft)}
-.pop button:active{background:#e3e5e9}
+.pop button:hover{background:var(--over)}
+.pop button:active{background:var(--down)}
 @keyframes pop{from{opacity:0;transform:scale(.96) translateY(-6px)}}
 .veil{position:absolute;inset:0;z-index:2}
 .turn svg{transition:transform .25s var(--out)}
@@ -162,7 +170,7 @@ input::-ms-reveal{display:none}
 /* two ways to speak */
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:none}
 .tile{height:138px;border-radius:18px;background:var(--soft);display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:12px;padding-bottom:16px;font-size:15px;transition:background .25s,color .25s,transform .14s}
-.tile:hover{background:#eaecef}
+.tile:hover{background:var(--over)}
 .tile:active{transform:scale(.965)}
 .tile[aria-pressed=true]{background:var(--btn);color:#fff}
 .tile svg{overflow:visible}
@@ -194,12 +202,12 @@ button.row:active kbd,.keys.new kbd{transform:translateY(2px);box-shadow:0 0 0 1
 @keyframes fresh{from{opacity:0;transform:translateY(10px)}}
 .ideas{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;flex:none}
 .idea{height:36px;padding:0 14px;border-radius:18px;background:var(--soft);font-size:14px;transition:background .2s,transform .14s;animation:pop .3s var(--spring) backwards}
-.idea:hover{background:#e6e8ec}
+.idea:hover{background:var(--over)}
 .idea:active{transform:scale(.94)}
 .line.gone{animation:gone .24s ease-in forwards}
 @keyframes gone{to{opacity:0;transform:translateX(24px)}}
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
-@media (forced-colors:active){.thumb{border:2px solid Highlight}.go,.field,.tile{border:1px solid ButtonText}.tile[aria-pressed=true]{border-color:Highlight}}
+@media (forced-colors:active){.thumb{border:2px solid Highlight}.go,.field,.tile{border:1px solid ButtonText}.tile[aria-pressed=true]{border-color:Highlight}button.row:not(:disabled):hover::before,.who:hover>button:first-child:not(:disabled)::before,.names .at,.pop button:hover{outline:2px solid Highlight;outline-offset:-2px}}
 </style>
 </head>
 <body>
@@ -255,12 +263,12 @@ const tell = (what, more) => host && host.postMessage({ do: what, ...more });
 
 // What the program says. lang: zh, en. work, hear: whose account does the work (plan, api, deepseek, custom) and whose writes down what is said (api, deepseek, custom); "" none.
 // acc: the accounts there are: plan: { mail }, api, deepseek: { tail }; null: not connected.
-// services: the user's own ones, [{ id, name, url, host, key: there is one, tail, work, hear: the model chosen there for each, "" none yet, after: { work, hear: null: it does nothing there, or who takes over if it is deleted, { who, id }, who "": nobody } }]. service: { work, hear: the id of the one that is used, "" none of them }.
+// services: the user's own ones, [{ id, name, url, host, key: there is one, tail, work, hear: the model chosen there for each, "" none yet, full: { work, hear: what the service calls it, "" where its id says it all }, after: { work, hear: null: it does nothing there, or who takes over if it is deleted, { who, id }, who "": nobody } }]. service: { work, hear: the id of the one that is used, "" none of them }.
 // rows: the switches, [{ id, name, value, options: [[value, name], …] }], name and options are keys of WORDS or shown as they are; speed only matters with GPT.
 // page: the one to begin with, if there is one. talk: { mode: key | open, key: "f8", name: "F8", mic: "", mics: ["…"], looking: the microphones are still being looked for }. prefs: { lines: ["…"], most, log }: most is how long all of it may be; log: there is something to clear.
 let state = null;
 // Where the user is. page: hello, first, hearing, mic, talk, ready, home, model, key, custom, service, login, prefs. from: where "back" leads. id: the service that is being changed, "": a new one; up: where it was opened. side: work or hear, what is being chosen. tab: whose settings are open there.
-// edit: another key is being typed although there is one. form, test: the user's own service, as typed and what came of trying it. names: the models it says it has, { of: which address and key, n: which question, all: null while it is asked }. pick: the list of microphones is open.
+// edit: another key is being typed although there is one. form, test: the user's own service, as typed and what came of trying it. names: the models it says it has, { of: which address and key, n: which question, all: [[id, full], …], null while it is asked }. pick: the list of microphones is open.
 let view = { page: "", from: "first", who: "deepseek", side: "work", tab: "gpt", id: "", up: "model", edit: false, form: {}, test: null, names: null, pick: false, setup: false, busy: false, wrong: "", sure: "", said: "", grab: false, grabbed: "" };
 let heard = 0, fresh = "", hearing = false;
 const last = { work: "", hear: "" }; // the user's own service each side used while this window was open
@@ -278,7 +286,7 @@ const again = (side) => { const all = state.services.filter((x) => x[side]); ret
 // whose account would be used with this tab; "": it has to be connected first
 const owner = (side, tab) => (tab !== "gpt" ? (acc(side, tab) ? tab : "") : ["plan", "api"].includes(state.work) ? state.work : state.acc.plan ? "plan" : state.acc.api ? "api" : "");
 const tabOf = (side) => (side === "work" && ["plan", "api"].includes(state.work) ? "gpt" : state[side] || TABS[side].find((t) => owner(side, t)) || TABS[side][side === "hear" ? 1 : 0]);
-const big = (side) => { const u = state[side]; return !u ? w("unset") : u === "custom" ? acc(side, u)[side].split("/").pop() : side === "work" && u !== "deepseek" ? "GPT" : NAMES[u]; };
+const big = (side) => { const u = state[side]; return !u ? w("unset") : u === "custom" ? acc(side, u).full[side] || acc(side, u)[side].split("/").pop() : side === "work" && u !== "deepseek" ? "GPT" : NAMES[u]; };
 const small = (side) => { const u = state[side]; return !u ? (side === "hear" && state.work === "plan" ? w("noHear") : "") : u === "plan" ? w("plan") : u === "custom" ? acc(side, u).name : "API Key"; };
 
 // --- building ---
@@ -395,8 +403,8 @@ function fitting(all, typed) {
   const whole = bare(typed), parts = typed.split(/[^\p{L}\p{N}]+/u).map(bare).filter(Boolean);
   if (!whole) return all;
   const how = (name) => (bare(name.split("/").pop()).startsWith(whole) || bare(name).startsWith(whole) ? 0 : bare(name).includes(whole) ? 1 : parts.every((p) => bare(name).includes(p)) ? 2 : 3);
-  const each = all.map((name) => [how(name), name]);
-  return [0, 1, 2].flatMap((k) => each.filter(([h]) => h === k).map(([, name]) => name));
+  const each = all.map((x) => [Math.min(...x.filter(Boolean).map(how)), x]);
+  return [0, 1, 2].flatMap((k) => each.filter(([h]) => h === k).map(([, x]) => x));
 }
 // What a service is called unless the user calls it something else.
 const KNOWN = [["openrouter.ai", "OpenRouter"], ["siliconflow.cn", "硅基流动", "SiliconFlow"], ["siliconflow.com", "硅基流动", "SiliconFlow"], ["aliyuncs.com", "阿里云百炼", "Alibaba Cloud"], ["volces.com", "火山方舟", "Volcengine"], ["moonshot.cn", "Kimi"], ["moonshot.ai", "Kimi"], ["bigmodel.cn", "智谱", "Zhipu"], ["googleapis.com", "Gemini"], ["anthropic.com", "Claude"], ["openai.com", "OpenAI"], ["deepseek.com", "DeepSeek"], ["groq.com", "Groq"], ["x.ai", "xAI"], ["mistral.ai", "Mistral"], ["together.xyz", "Together"], ["localhost:11434", "Ollama"], ["localhost:1234", "LM Studio"]];
@@ -420,13 +428,14 @@ function service() {
   const renamed = () => old && !view.test && (f.url || "").trim() === old.url && !(f.key || "").trim() && (f.model || "").trim() === old[side] && name() !== old.name;
   const act = () => {
     if (view.test === "run") return;
+    f.model = meant(f.model || "");
     if (renamed()) {
       old.name = name();
       tell("rename", { id: old.id, name: old.name });
       return move({ page: view.up });
     }
     if (!full()) return;
-    const what = { side, id: old?.id || "", name: name(), url: f.url.trim(), key: (f.key || "").trim(), model: f.model.trim() };
+    const what = { side, id: old?.id || "", name: name(), url: f.url.trim(), key: (f.key || "").trim(), model: f.model.trim(), full: now()?.find(([id]) => id === f.model.trim())?.[1] };
     if (view.test?.ok) return tell("use", what);
     tell("test", what);
     move({ test: "run" });
@@ -439,7 +448,7 @@ function service() {
   press();
   const input = {};
   const typed = (k) => {
-    f[k] = input[k].value;
+    f[k] = k === "model" ? meant(input[k].value) : input[k].value;
     // whatever came of the last try is not about this any more
     if (view.test && k !== "name") {
       view.test = null;
@@ -452,7 +461,7 @@ function service() {
     known();
   };
   const line = (k, label, more, ...inside) => {
-    input[k] = el("input", { id: "c-" + k, autocomplete: "off", spellcheck: "false", value: f[k] || "", disabled: run, ...more });
+    input[k] = el("input", { id: "c-" + k, autocomplete: "off", spellcheck: "false", value: k === "model" ? shown(f[k] || "") : f[k] || "", disabled: run, ...more });
     input[k].addEventListener("input", () => typed(k));
     if (k !== "model") {
       input[k].addEventListener("keydown", (e) => e.key === "Enter" && !e.isComposing && act());
@@ -474,6 +483,10 @@ function service() {
     }
     known();
   };
+  // In the line stands what the service calls it, and what counts is the id.
+  const fulls = () => [...(now() || []), ...(old && (f.url || "").trim() === old.url ? [[old[side], old.full[side]]] : [])].filter(([, full]) => full);
+  const shown = (id) => fulls().find(([x]) => x === id)?.[1] || id;
+  const meant = (text) => (now()?.some(([id]) => id === text.trim()) ? text : fulls().find(([, full]) => bare(full) === bare(text))?.[0] || text);
   const typing = () => ["c-url", "c-key"].includes(document.activeElement?.id);
   const left = (k) => setTimeout(() => !typing() && input[k].isConnected && ask());
 
@@ -487,9 +500,9 @@ function service() {
     none.hidden = !(all?.length === 0) || !!view.test;
     if (!list.hidden) show();
   };
-  const row = (name, i) => {
-    const cut = name.lastIndexOf("/") + 1;
-    return el("div", { role: "option", id: "n-" + i, "aria-selected": String(name === f.model), onclick: () => take(name) }, el("span", { class: "is" }, cut > 0 && el("span", { class: "of" }, name.slice(0, cut)), name.slice(cut)), name === f.model && icon("on"));
+  const row = ([id, full], i) => {
+    const cut = id.lastIndexOf("/") + 1;
+    return el("div", { role: "option", id: "n-" + i, "aria-selected": String(id === f.model), onclick: () => take(fit[i]) }, el("span", { class: "is" }, full ? [full, el("span", { class: "tiny" }, id)] : [cut > 0 && el("span", { class: "of" }, id.slice(0, cut)), id.slice(cut)]), id === f.model && icon("on"));
   };
   // there may be hundreds: more of them come as one gets there
   const upTo = (n) => { for (let i = list.childElementCount; i < Math.min(n, fit.length); i++) list.append(row(fit[i], i)); };
@@ -498,30 +511,37 @@ function service() {
     mark = i;
     upTo(i + 40);
     list.children[i]?.classList.add("at");
-    list.children[i]?.scrollIntoView({ block });
+    if (block) list.children[i]?.scrollIntoView({ block });
     i < 0 ? input.model.removeAttribute("aria-activedescendant") : input.model.setAttribute("aria-activedescendant", "n-" + i);
   };
   const show = () => {
-    fit = fitting(now() || [], search ? f.model || "" : "");
+    fit = fitting(now() || [], search ? input.model.value : "");
     // nothing left to choose when the only one is what stands there
-    if (run || !fit.length || (search && fit.length === 1 && fit[0] === f.model)) return hide();
+    if (run || !fit.length || (search && fit.length === 1 && fit[0][0] === f.model)) return hide();
     list.replaceChildren();
     list.hidden = false;
     list.style.maxHeight = button.getBoundingClientRect().top - input.model.parentElement.getBoundingClientRect().bottom - 16 + "px"; // the button stays in sight
     list.scrollTop = 0;
     upTo(40);
     point(-1);
-    if (!search && fit.includes(f.model)) point(fit.indexOf(f.model), "center");
+    const on = fit.findIndex(([id]) => id === f.model);
+    if (!search && on >= 0) point(on, "center");
     turn.classList.add("up");
     input.model.setAttribute("aria-expanded", "true");
   };
   const hide = () => { list.hidden = true; mark = -1; turn.classList.remove("up"); input.model.setAttribute("aria-expanded", "false"); input.model.removeAttribute("aria-activedescendant"); };
-  const take = (name) => { input.model.value = name; typed("model"); hide(); };
+  // closed first: an open list is built anew with every change
+  const take = ([id, full]) => { hide(); input.model.value = full || id; typed("model"); };
   list.addEventListener("mousedown", (e) => e.preventDefault()); // the line keeps the focus
+  list.addEventListener("click", (e) => e.stopPropagation()); // and a press on the line itself opens the list
+  // The pointer marks one as the arrow keys do, but only when it is moved, not when the list moves under it.
+  list.addEventListener("mousemove", (e) => { const i = [...list.children].indexOf(e.target.closest("[role=option]")); if (i >= 0 && i !== mark) point(i, ""); });
+  list.addEventListener("mouseleave", () => list.hidden || point(-1));
   list.addEventListener("scroll", () => list.scrollTop + list.clientHeight > list.scrollHeight - 400 && upTo(list.childElementCount + 40));
   offer = () => {
     known();
     const all = now();
+    if (document.activeElement !== input.model) input.model.value = shown(f.model = meant(f.model || ""));
     if (all?.length === 1 && !(f.model || "").trim() && !run) return take(all[0]);
     if (all?.length && document.activeElement === input.model) { search = !!(f.model || "").trim(); show(); }
   };
@@ -530,7 +550,7 @@ function service() {
   let first = false; // the press that brings one here takes the whole name, so that typing begins a new one
   model.addEventListener("mousedown", (e) => { first = document.activeElement !== m; if (e.target !== m && !list.contains(e.target)) e.preventDefault(); });
   model.addEventListener("click", (e) => {
-    if (run || list.contains(e.target) || e.target.tagName === "LABEL") return; // from the label the press goes on to the line
+    if (run || e.target.tagName === "LABEL") return; // from the label the press goes on to the line
     if (e.target !== m && !list.hidden) return hide();
     m.focus();
     if (first && now()?.length) m.select();
@@ -596,9 +616,9 @@ function pick(side, x) {
   tell("pick", { side, id: x.id });
 }
 // Those that are there, each with the model this side uses of it. A press changes to it; one that has no model for this side yet is asked for it first.
-const services = () => el("div", { class: "rows many", style: "margin-top:14px;border-top-color:transparent" }, state.services.map((x) => {
+const services = () => el("div", { class: "rows many", style: "margin-top:14px;background:none" }, state.services.map((x) => {
   const { side } = view, on = state.service[side] === x.id;
-  return el("div", { class: "who" + chosen(x.id) }, el("button", { id: "s-" + x.id, "aria-pressed": String(on), disabled: on, onclick: () => (x[side] ? pick(side, x) : change(x)) }, el("span", {}, x.name), el("span", { class: "tiny" }, x[side] || w("noModel"))),
+  return el("div", { class: "who" + chosen(x.id) }, el("button", { id: "s-" + x.id, "aria-pressed": String(on), disabled: on, onclick: () => (x[side] ? pick(side, x) : change(x)) }, el("span", {}, x.name), el("span", { class: "tiny" }, x.full[side] || x[side] || w("noModel"))),
     text(w("edit"), () => change(x), { id: "edit-" + x.id, "aria-label": w("edit") + " " + x.name }), on ? icon("on") : el("span", { style: "width:18px" }));
 }), el("button", { class: "row", id: "add", onclick: () => move({ page: "service", id: "", up: view.page, form: {} }) }, el("span", { class: "fill" }, w("add")), icon("more")));
 
@@ -671,7 +691,7 @@ const PAGES = {
       space(90),
       el("div", { class: "said", role: "status" }, view.said && el("span", {}, view.said)),
       el("div", { class: "cards", style: "margin:2px 0 14px" }, ["work", "hear"].map((side) =>
-        el("button", { class: "card" + (state[side] ? "" : " miss"), id: side, onclick: () => open(side) }, el("span", { class: "top" }, w(side), icon(side)), el("b", {}, big(side)), el("small", {}, small(side) || "\u00a0")))),
+        el("button", { class: "card" + (state[side] ? "" : " miss"), id: side, onclick: () => open(side) }, el("span", { class: "top" }, w(side), icon(side)), el("b", { class: big(side).length > 14 && "long" }, big(side)), el("small", {}, small(side) || "\u00a0")))),
       el("div", { class: "rows close" },
         speaks(choice(ways())), speaks(hotkey()), speaks(micRow()), state.rows.filter((r) => r.id === "pointer").map(choice),
         state.prefs && el("button", { class: "row", id: "prefs", onclick: () => move({ page: "prefs" }) }, el("span", {}, w("prefs")), el("span", { class: "note" }, state.prefs.lines.length || ""), icon("more")),
@@ -941,6 +961,11 @@ const SAYS = {
     if (view.names?.n !== m.n) return;
     view.names.all = m.names;
     if (document.getElementById("c-model")) offer();
+  },
+  // what the services call their models now
+  full(m) {
+    for (const x of m.services) Object.assign(state.services.find((y) => y.id === x.id) || {}, { full: x.full });
+    if (["home", "model", "custom"].includes(view.page) && document.activeElement?.tagName !== "INPUT") draw();
   },
   pasted(m) {
     if (document.getElementById("key") && !view.busy) move({ key: m.text, wrong: "" });

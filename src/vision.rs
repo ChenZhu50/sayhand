@@ -438,7 +438,7 @@ impl Vision {
 
     /// So long nothing at all may come before something is wrong. A model on a computer at home takes its time.
     pub fn silence(&self, usual: Duration) -> Duration {
-        usual.max(Duration::from_millis(self.service().map_or(0, |s| s.ms * 4))).min(SILENT_THINKING.max(usual))
+        usual.max(self.service().map_or(Duration::ZERO, |s| s.pace() * 4)).min(SILENT_THINKING.max(usual))
     }
 
     /// What to tell it about a step that could not be read.
@@ -876,12 +876,16 @@ impl Vision {
                     if let Some(text) = written(r) {
                         on(*size, ModelEv::Said(text.into()));
                     }
+                    let ms = t0.elapsed().as_millis() as u64;
+                    if let Some(s) = self.service().filter(|_| kb > 0) {
+                        s.answered(ms);
+                    }
                     let tokens = u["input_tokens"].as_u64().unwrap_or(0) + u["output_tokens"].as_u64().unwrap_or(0);
                     let place = match (&a.link, &pieces, r["id"].as_str()) {
                         (Some(l), Pieces::Line(p), Some(id)) => Some(Place { conn: l.conn, response: id.into(), lane: p.lane.clone() }),
                         _ => None,
                     };
-                    return Ok(ModelEv::End { ms: t0.elapsed().as_millis() as u64, usage, usd, tier, calls: std::mem::take(&mut reader.all), tokens, place });
+                    return Ok(ModelEv::End { ms, usage, usd, tier, calls: std::mem::take(&mut reader.all), tokens, place });
                 }
                 "error" => {
                     self.told(&e)?;

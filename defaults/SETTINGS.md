@@ -135,7 +135,7 @@ When it starts to act. "Just talk" means: only with `[hear] always = true`.
 
 - `speed` (`"fast"`): how fast the pointer moves, `fast` or `slow`.
 - `size` (20): size of the pointer, 12 to 64.
-- `rest_s` (4.0): after so many idle seconds the pointer returns to the ball.
+- `rest_s` (4.0): after so many idle seconds the pointer returns to the ball. While a task is going on, and for a minute after it, it waits where it is.
 - `still_ms` (50): the user's mouse has to be still for so long before it is borrowed.
 - `patience_ms` (2000): give up on a click if the mouse is not free for so long.
 - `stroke_ms` (60): the least time for each short piece of a line when it draws, 20 to 120.

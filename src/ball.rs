@@ -1793,6 +1793,12 @@ mod tests {
             let pics = Pictures::new(1.0, FLYING).unwrap();
             let (home, now) = ((960.0, 30.0), Instant::now());
             assert!(!f.out());
+            // it may stay for long, so nobody's clicks end on it, and the model does not see it
+            let ex = GetWindowLongW(f.glass.hwnd, GWL_EXSTYLE) as u32;
+            assert!(ex & WS_EX_TRANSPARENT.0 != 0 && ex & WS_EX_NOACTIVATE.0 != 0);
+            let mut a = 0;
+            GetWindowDisplayAffinity(f.glass.hwnd, &mut a).unwrap();
+            assert_eq!(a, WDA_EXCLUDEFROMCAPTURE.0);
             f.go(500, 600, home);
             let (at, _) = f.seen(home, f.off.0).unwrap();
             assert!((at.0 - home.0).hypot(at.1 - home.1) < 1.0, "it comes out of the ball: {at:?}");

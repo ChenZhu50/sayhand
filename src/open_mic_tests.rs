@@ -25,7 +25,7 @@ impl Rig {
     /// Whether all of it so far was meant for us, and whether it is enough to begin with.
     fn verdict(&mut self, meant: f64, clear: bool) {
         let (task, heard) = (self.a.task.id, self.a.task.heard.len());
-        self.a.on(Ev::Meant(Meant { task, heard, again: false, ms: 400, meant: Ok(meant), clear }));
+        self.a.on(Ev::Meant(Meant { task, heard, again: false, aside: false, ms: 400, meant: Ok(meant), clear }));
         self.a.on_tick();
     }
     /// Why each question with a picture was asked, and whether its answer still has to wait.
@@ -126,14 +126,14 @@ async fn a_verdict_counts_only_for_all_of_the_words() {
     r.said("他说", 500, true);
     let (task, heard) = (r.a.task.id, r.a.task.heard.len());
     r.said("把窗口关了", 500, false);
-    r.a.on(Ev::Meant(Meant { task, heard, again: false, ms: 400, meant: Ok(0.99), clear: true }));
+    r.a.on(Ev::Meant(Meant { task, heard, again: false, aside: false, ms: 400, meant: Ok(0.99), clear: true }));
     assert_eq!(r.asked_now(), [("ahead", true)], "asked with all of them, and still waiting");
     assert!(r.a.task.heard == "他说把窗口关了" && !r.a.task.engaged);
     // no answer: asked once more, and then it is not for us
     let heard = r.a.task.heard.len();
-    r.a.on(Ev::Meant(Meant { task, heard, again: false, ms: 2000, meant: Err("超时".into()), clear: true }));
+    r.a.on(Ev::Meant(Meant { task, heard, again: false, aside: false, ms: 2000, meant: Err("超时".into()), clear: true }));
     assert_eq!(r.asked_now(), [("ahead", true)]);
-    r.a.on(Ev::Meant(Meant { task, heard, again: true, ms: 2000, meant: Err("超时".into()), clear: true }));
+    r.a.on(Ev::Meant(Meant { task, heard, again: true, aside: false, ms: 2000, meant: Err("超时".into()), clear: true }));
     assert!(r.a.flights.is_empty() && !r.a.task.engaged);
 }
 
@@ -254,6 +254,83 @@ async fn with_another_model_at_work_it_stands_by_as_well() {
     r.reply(id, Action::Click { x: 300, y: 100 });
     assert_eq!(r.presses(), ["click(300, 100)"]);
     assert!(r.a.task.finished.is_none(), "and it is at work again");
+}
+
+/// He has a page opened, and what he wants next comes in pieces. The model waits for the rest each time.
+#[tokio::test]
+async fn half_a_sentence_is_no_sign_that_nobody_means_us() {
+    let begin = |name: &str, api: Api| {
+        let mut r = open_for(name, api);
+        r.a.cfg.model.quick = false;
+        r.said("新建两个文本文档。", 900, false);
+        if api == Api::DeepSeek {
+            r.verdict(1.0, true);
+        }
+        let id = r.flight();
+        r.reply(id, CLICK);
+        r.done(true);
+        r.a.drop_flights(|_| true);
+        (r.a.look, r.a.dirty) = (None, false);
+        r.a.ask("look");
+        let id = r.flight();
+        r.answers(id, vec![Action::Done]);
+        assert!(r.a.stands_by());
+        r
+    };
+    let half = |r: &mut Rig, text: &str| {
+        r.a.drop_flights(|_| true);
+        r.a.task.last_heard -= Duration::from_secs(2);
+        r.said(text, 900, false);
+        let id = r.flight();
+        r.answers(id, vec![Action::Wait { on: WaitFor::User }]);
+    };
+    // the word on the side: was that for us at all?
+    let aside = |r: &mut Rig, meant: Result<f64, String>| {
+        let (task, heard) = (r.a.task.id, r.a.task.heard.len());
+        r.a.on(Ev::Meant(Meant { task, heard, again: true, aside: true, ms: 400, meant, clear: true }));
+    };
+
+    // nobody can tell: it goes on standing by, but not for ever
+    let mut r = begin("half-custom", Api::Custom);
+    for text in ["好，那下一步要弄的是这个。", "第二张图旁边的那张。", "一整张图。", "就是那张。"] {
+        half(&mut r, text);
+        assert!(r.a.stands_by() && r.a.open(), "{text}");
+    }
+    let (since, _) = r.a.task.idle.unwrap();
+    r.a.task.idle.as_mut().unwrap().0 = since - IDLE_MOST + Duration::from_secs(5);
+    r.a.on_tick();
+    assert!(r.a.stands_by());
+    r.a.task.idle.as_mut().unwrap().0 = since - IDLE_MOST;
+    r.a.on_tick();
+    assert!(!r.a.stands_by(), "three minutes of that are enough");
+
+    // what is done in between begins all of it anew
+    let mut r = begin("half-then-work", Api::Custom);
+    half(&mut r, "好，那下一步要弄的是这个。");
+    r.a.task.idle.as_mut().unwrap().0 -= IDLE_MOST - Duration::from_secs(1);
+    r.said("第二张图，点一下。", 900, false);
+    let id = r.flight();
+    r.reply(id, CLICK);
+    r.done(true);
+    let id = r.flight();
+    r.answers(id, vec![Action::Done]);
+    assert!(r.a.stands_by() && r.a.task.idle.is_none());
+
+    // where somebody can be asked, only a clear no counts
+    let mut r = begin("half-deepseek", Api::DeepSeek);
+    for (text, meant) in [("好，那下一步要弄的是这个。", Ok(0.9)), ("第二张图旁边的那张。", Err("no answer".into()))] {
+        half(&mut r, text);
+        let before = r.a.counter;
+        aside(&mut r, meant);
+        assert!(r.a.task.vain.0 == 0 && r.a.stands_by() && r.a.counter == before, "{text}: and nothing is asked again");
+    }
+    for n in 1..=IN_VAIN {
+        half(&mut r, "你晚上想吃什么。");
+        assert!(r.a.stands_by());
+        aside(&mut r, Ok(0.1));
+        aside(&mut r, Ok(0.1));
+        assert_eq!((r.a.task.vain.0, r.a.stands_by()), (n, n < IN_VAIN), "once for every time");
+    }
 }
 
 #[tokio::test]

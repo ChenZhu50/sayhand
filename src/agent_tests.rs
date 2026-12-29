@@ -3070,6 +3070,34 @@ async fn once_it_is_done_other_talk_starts_nothing() {
     assert!(r.a.task.finished.is_none() && r.a.open());
 }
 
+/// Live needs a moment to say whether something was meant for us, and until then nobody knows.
+#[tokio::test]
+async fn after_the_end_only_what_was_not_for_us_counts() {
+    let mut r = by_task("vain-late");
+    r.a.cfg.model.quick = false;
+    r.hear("看一下 GitHub 上的 issue", 0.9, 0.9);
+    let id = r.flight();
+    r.reply(id, click(9, 9));
+    r.done(true);
+    let id = r.flight();
+    r.answers(id, vec![Action::Done]);
+    let judged = |r: &mut Rig, addressed: f64| r.a.on_listen(ListenEv::Decision { source: None, addressed, actionable: 0.0, think: false });
+    for (i, addressed) in [0.9, TALK, 0.9, TALK].into_iter().enumerate() {
+        r.a.drop_flights(|_| true);
+        r.a.task.last_heard -= Duration::from_secs(2);
+        r.a.on_heard("然后要弄的是这个", 0);
+        r.silence(750);
+        assert_eq!(r.asked(), Some("silence"));
+        r.wait_answer(WaitFor::User);
+        assert_eq!(r.a.task.vain.0, i as u32 / 2, "nobody has said yet whom that was for");
+        judged(&mut r, addressed);
+        assert_eq!(r.a.task.vain.0, (i as u32 + 1) / 2);
+        judged(&mut r, addressed);
+        assert_eq!(r.a.task.vain.0, (i as u32 + 1) / 2, "and that counts only once");
+    }
+    assert!(!r.a.stands_by());
+}
+
 /// "Open the issues on GitHub", he reads them, "and now the second one".
 #[tokio::test]
 async fn whoever_reads_what_came_of_it_can_simply_go_on() {
@@ -3488,12 +3516,47 @@ async fn the_pointer_goes_only_when_the_task_is_over() {
     r.0.hear("好了", 0.9, 0.9);
     let id = r.0.flight();
     r.0.answers(id, vec![Action::Done]);
+    same(&mut r, 1, "the next thing may come at once");
+    // the user goes on dictating what comes next, and nothing can be done with either half
+    for half in ["然后要弄的是这个", "第二张图旁边的那张"] {
+        r.0.talk(half);
+        r.0.silence(750);
+        assert_eq!(r.0.asked(), Some("silence"));
+        r.0.wait_answer(WaitFor::User);
+        same(&mut r, 1, half);
+    }
+    assert!(!r.0.a.stands_by(), "Live judges again what is for us");
+    // nobody has answered the question from when he let go of the mouse
+    r.0.a.drop_flights(|_| true);
+    r.0.a.task.finished = r.0.a.task.finished.map(|t| t - Duration::from_secs(5));
+    r.0.silence(5000);
+    assert!(r.0.a.task.steps.is_empty(), "and the task is gone");
+    same(&mut r, 1, "but it was over only a moment ago");
+    // more work, and then nothing for a minute
+    r.0.hear("把它复制过去", 0.9, 0.9);
+    same(&mut r, 1, "somebody thinks about it");
+    let id = r.0.flight();
+    r.0.reply(id, click(600, 600));
+    r.0.done(true);
+    let id = r.0.flight();
+    r.0.answers(id, vec![Action::Done]);
+    same(&mut r, 1, "over again");
+    later(&mut r.0);
     r.0.a.show_bar();
     assert_eq!(*r.1.0.lock().unwrap(), ["stay", "leave"]);
-    let mut r = begin("pointer-stopped");
-    r.0.a.on_guard(GuardEv::Halt);
-    r.0.a.show_bar();
-    assert_eq!(*r.1.0.lock().unwrap(), ["stay", "leave"]);
+    // whoever stops it wants it gone, while it works and afterwards
+    for case in ["at-work", "afterwards"] {
+        let mut r = begin(&format!("pointer-stopped-{case}"));
+        if case == "afterwards" {
+            r.0.done(true);
+            let id = r.0.flight();
+            r.0.answers(id, vec![Action::Done]);
+            same(&mut r, 1, case);
+        }
+        r.0.a.on_guard(GuardEv::Halt);
+        r.0.a.show_bar();
+        assert_eq!(*r.1.0.lock().unwrap(), ["stay", "leave"], "{case}");
+    }
 }
 
 #[tokio::test]

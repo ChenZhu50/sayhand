@@ -77,6 +77,14 @@ async fn tried(end: &str, reply: impl Fn(&Asked) -> Reply + Send + Sync + 'stati
     Went { found, asked, stages }
 }
 
+#[test]
+fn one_slow_answer_is_not_taken_for_the_pace() {
+    let took = |ms, thought| Seen { size: SIZE, steps: vec![], calls: vec![], kept: Value::Null, thought, ms };
+    assert_eq!(pace(&took(1400, None), &took(12_511, None)), 1400);
+    assert_eq!(pace(&took(9000, None), &took(1500, None)), 1500);
+    assert_eq!(pace(&took(1400, None), &took(12_511, Some(300))), 12_511, "it thinks when it goes on");
+}
+
 #[tokio::test]
 async fn the_language_is_found() {
     let args = hits(Places::Pixels, 3);

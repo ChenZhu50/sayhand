@@ -19,7 +19,11 @@ fn key() -> Auth {
 async fn offered(list: Value) -> (Vec<String>, Vec<String>) {
     let (url, _) = service(move |_| ok(list.clone())).await;
     let http = crate::vision::client().unwrap();
-    (for_work(&http, &url, Some(&key())).await, for_speech(&http, &url, Some(&key())).await)
+    (ids(for_work(&http, &url, Some(&key())).await), ids(for_speech(&http, &url, Some(&key())).await))
+}
+
+fn ids(all: Vec<Offer>) -> Vec<String> {
+    all.into_iter().map(|o| o.id).collect()
 }
 
 #[tokio::test]
@@ -51,6 +55,37 @@ async fn what_says_that_it_is_for_something_else_is_left_out() {
 }
 
 #[tokio::test]
+async fn the_version_is_shown_where_the_id_leaves_it_out() {
+    // as DeepSeek answered on 2026-12-29
+    let list = json!({"object": "list", "data": [{"id": "deepseek-flash", "object": "model", "owned_by": "deepseek", "name": "DeepSeek-V4.1-Flash", "input_modalities": ["text", "image"], "output_modalities": ["text"]},
+        {"id": "deepseek-v4-pro", "object": "model", "owned_by": "deepseek", "name": "DeepSeek-V4-Pro", "input_modalities": ["text", "image"], "output_modalities": ["text"]}]});
+    let (url, _) = service(move |_| ok(list.clone())).await;
+    let offer = |id: &str, full: &str| Offer { id: id.into(), full: full.into() };
+    assert_eq!(for_work(&crate::vision::client().unwrap(), &url, Some(&key())).await, [offer("deepseek-flash", "DeepSeek-V4.1-Flash"), offer("deepseek-v4-pro", "")]);
+    for (id, name, full) in [
+        ("openai/gpt-5.10", "OpenAI: GPT-5.10", ""),
+        ("claude-opus-5-6", "Claude Opus 5.6", ""),
+        ("mistral-large-latest", " mistral-large-2612\n", "mistral-large-2612"),
+        ("qwen-max", "千问 Max", ""),
+        ("deepseek-flash", "", ""),
+    ] {
+        assert_eq!(read(&json!({"id": id, "name": name})).unwrap().full, full);
+    }
+    assert_eq!(read(&json!({"id": "opus", "display_name": "Claude Opus 5.6", "name": "x"})).unwrap().full, "Claude Opus 5.6");
+    assert_eq!(read(&json!({"name": "v3"})).unwrap(), Told { id: "v3".into(), ..Told::default() }, "the name is all there is");
+}
+
+#[test]
+fn what_a_model_is_called_is_remembered() {
+    let (url, id) = ("https://api.deepseek.com/of-this-test", "deepseek-flash");
+    assert_eq!(kept(url, id), None);
+    for full in ["DeepSeek-V4.1-Flash", ""] {
+        keep(url, id, full).unwrap();
+        assert_eq!(kept(&format!("{url}/"), id).as_deref(), Some(full));
+    }
+}
+
+#[tokio::test]
 async fn a_list_that_comes_page_by_page() {
     let http = crate::vision::client().unwrap();
     // as Anthropic has it, at an address of its own
@@ -60,11 +95,11 @@ async fn a_list_that_comes_page_by_page() {
         _ => no(),
     })
     .await;
-    assert_eq!(for_work(&http, &format!("{url}/anthropic/v1/messages"), Some(&key())).await, ["c-2", "c-0"], "what came before it broke off counts");
+    assert_eq!(ids(for_work(&http, &format!("{url}/anthropic/v1/messages"), Some(&key())).await), ["c-2", "c-0"], "what came before it broke off counts");
     assert!(got.lock().unwrap().iter().take(3).all(|a| a.head.contains("x-api-key: sk-test") && a.head.contains("anthropic-version")));
     // the list of the whole service, if there is none of its own
     let (url, got) = service(|a: &Asked| if a.path == "/v1/models" { ok(json!({"data": [{"id": "d"}]})) } else { no() }).await;
-    assert_eq!(for_work(&http, &format!("{url}/anthropic"), Some(&key())).await, ["d"]);
+    assert_eq!(ids(for_work(&http, &format!("{url}/anthropic"), Some(&key())).await), ["d"]);
     assert!(got.lock().unwrap().last().unwrap().head.contains("authorization: bearer sk-test"));
     // as 阿里云百炼 has it
     let (url, got) = service(|a: &Asked| {

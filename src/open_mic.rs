@@ -159,6 +159,8 @@ pub struct Meant {
     /// So much had been heard by then.
     pub(super) heard: usize,
     pub(super) again: bool,
+    /// The model at work has seen them already and found nothing to do, see `judge_afterwards`.
+    pub(super) aside: bool,
     pub(super) ms: u64,
     pub(super) meant: Result<f64, String>,
     pub(super) clear: bool,
@@ -290,11 +292,28 @@ impl Agent {
                 }
             };
             let (meant, clear) = tokio::join!(vision.meant(&before, &last, meant), clear);
-            let _ = tx.send(Ev::Meant(Meant { task, heard, again, ms: t0.elapsed().as_millis() as u64, meant, clear }));
+            let _ = tx.send(Ev::Meant(Meant { task, heard, again, aside: false, ms: t0.elapsed().as_millis() as u64, meant, clear }));
         });
         if !again {
             self.ask_ahead();
         }
+    }
+
+    /// While a task stands by, what is said goes to whoever is at work without such a question. If there was nothing to do, it is asked after all:
+    /// only this tells half a sentence from talk with somebody else. Nobody waits for it.
+    pub(super) fn judge_afterwards(&mut self) {
+        // whoever is still speaking has the next question to come
+        if !self.open_mic() || !self.asks_who_is_meant() || self.coming || !self.stands_by() {
+            return;
+        }
+        let Some((before, last)) = self.last_line() else { return };
+        let Some(hold) = self.ledger.hold(&self.cfg.provider.model, &self.cfg.provider.tier, 0) else { return };
+        let (vision, tx, task, heard) = (self.vision.clone(), self.tx.clone(), self.task.id, self.task.heard.len());
+        tokio::spawn(async move {
+            let t0 = Instant::now();
+            let meant = vision.meant(&before, &last, hold).await;
+            let _ = tx.send(Ev::Meant(Meant { task, heard, again: true, aside: true, ms: t0.elapsed().as_millis() as u64, meant, clear: true }));
+        });
     }
 
     /// What to do takes longer to find out than whether it is wanted at all, so both are asked at once. Nothing comes of it before that is
@@ -314,9 +333,16 @@ impl Agent {
 
     pub(super) fn on_meant(&mut self, m: Meant) {
         let current = m.task == self.task.id && m.heard == self.task.heard.len();
-        self.log.ev("meant", json!({"ms": m.ms, "meant": m.meant.as_ref().ok(), "error": m.meant.as_ref().err(), "clear": m.clear, "current": current, "after": self.task.last_heard.elapsed().as_millis() as u64}));
+        self.log.ev("meant", json!({"ms": m.ms, "meant": m.meant.as_ref().ok(), "error": m.meant.as_ref().err(), "clear": m.clear, "aside": m.aside, "current": current, "after": self.task.last_heard.elapsed().as_millis() as u64}));
         if !current {
             return; // about these words and those that have come since, somebody else has been asked
+        }
+        if m.aside {
+            let no = m.meant.is_ok_and(|p| p < self.cfg.live.deepseek_gate);
+            if let Some((_, read)) = self.task.idle.filter(|i| no && self.stands_by() && i.1 > self.task.vain.1) {
+                self.in_vain(read);
+            }
+            return;
         }
         let p = match m.meant {
             Ok(p) => p,

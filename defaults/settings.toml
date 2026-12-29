@@ -93,7 +93,7 @@ usd_per_hour = 0.058               # for cost tracking only
 
 [mouse]
 size = 20                          # pointer overlay size in px at 100% scaling
-rest_s = 4.0                       # hide the overlay after this many idle seconds; it stays while a task is going on
+rest_s = 4.0                       # hide the overlay after this many idle seconds; it stays while a task is going on and for a minute after it
 speed = "fast"                     # how the pointer moves: fast | slow, easy to follow with the eye
 still_ms = 50                      # borrow the system pointer once the user has kept it still this long
 patience_ms = 2000                 # give up on a click after waiting this long for the pointer

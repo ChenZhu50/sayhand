@@ -637,6 +637,33 @@ async fn the_bar_is_there_from_the_last_word_until_it_is_done_and_something_in_i
 }
 
 #[tokio::test]
+async fn the_pointer_waits_for_the_next_thing_with_a_key_as_well() {
+    let mut r = held("pointer-waits", None);
+    r.a.cfg.model.quick = false;
+    r.a.tip = crate::overlay::Tip::new(crate::overlay::NoPointer, Duration::ZERO);
+    let out = |r: &mut Rig| {
+        r.a.show_bar();
+        r.a.tip.get().is_some()
+    };
+    r.a.tip.at(100, 100);
+    assert!(!out(&mut r));
+    r.type_in("点这个");
+    let id = r.flight();
+    r.reply(id, Action::Click { x: 100, y: 100 });
+    r.a.tip.at(100, 100);
+    assert!(out(&mut r));
+    r.done(true);
+    let id = r.flight();
+    r.answers(id, vec![Action::Done]);
+    r.a.task.finished = r.a.task.finished.map(|t| t - Duration::from_secs(5));
+    r.silence(5000);
+    assert!(r.a.task.steps.is_empty(), "the task is gone");
+    assert!(out(&mut r), "but it was over only a moment ago");
+    r.a.was_done = r.a.was_done.map(|t| t - STANDS_BY);
+    assert!(!out(&mut r));
+}
+
+#[tokio::test]
 async fn a_page_that_has_loaded_is_asked_about_at_once() {
     let mut r = held("afresh", None);
     r.a.cfg.provider.twice = true;

@@ -20,6 +20,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 mod chat;
 mod messages;
@@ -383,14 +384,23 @@ pub struct Service {
     pub large: bool,
     /// It thinks before every answer, whatever it is told.
     pub thinks: bool,
-    /// So many milliseconds an answer took when it was tried.
-    pub ms: u64,
+    /// So many milliseconds an answer takes: at first as it was when it was tried, then as the quickest one since.
+    ms: AtomicU64,
     manner: Mutex<Manner>,
 }
 
 impl Service {
     pub fn new(address: &str, manner: Manner, (places, large): (Places, bool), thinks: bool, ms: u64) -> Self {
-        Self { address: address.into(), places, large, thinks, ms, manner: Mutex::new(manner) }
+        Self { address: address.into(), places, large, thinks, ms: ms.into(), manner: Mutex::new(manner) }
+    }
+
+    pub fn pace(&self) -> Duration {
+        Duration::from_millis(self.ms.load(Ordering::Relaxed))
+    }
+
+    /// An answer about a picture has come. It may have been tried in a bad moment, and nobody tries it again as long as it works.
+    pub fn answered(&self, ms: u64) {
+        self.ms.fetch_min(ms, Ordering::Relaxed);
     }
 
     pub fn manner(&self) -> Manner {
