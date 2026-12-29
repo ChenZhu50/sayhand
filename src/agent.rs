@@ -92,6 +92,8 @@ const PEEK: Duration = Duration::from_millis(200);
 /// Without an answer from the model, or without Live, it is tried again later and later, at most this far apart and this often.
 const RETRY_MOST: Duration = Duration::from_secs(60);
 const RETRIES: u32 = 30;
+/// One that takes the questions and does not answer may be back any moment, so it is not left alone for that long.
+const QUIET_MOST: Duration = Duration::from_secs(20);
 /// What was done before the present task, for "the same again" and for going on later. The last few are told with more of their steps.
 const EARLIER: usize = 8;
 const EARLIER_FOR: Duration = Duration::from_secs(2 * 3600);
@@ -278,7 +280,7 @@ impl Step {
         did.dedup();
         let left = did.len().saturating_sub(TOUCHES_TOLD);
         let more = if left > 0 { "... " } else { "" };
-        self.result = format!("{more}they {}; the screen may be different now", did[left..].join(", then "));
+        self.result = format!("{more}they {}; the screen may be different now, and what they have changed stays as they left it", did[left..].join(", then "));
     }
 
     /// The user does something more. A turn of the wheel and a word are many events, but one thing they do.
@@ -973,6 +975,8 @@ pub struct Agent {
     by_hand: Option<(Instant, bool)>,
     /// The user has been told that something is wrong.
     troubled: bool,
+    /// So often it was asked again because nothing came, since the service last gave a sign or the user said something new.
+    unheard: u32,
     reconnects: u32,
     /// Live is gone: when to connect again.
     reopen: Option<Instant>,
@@ -1114,6 +1118,7 @@ impl Agent {
             last_voice: now,
             by_hand: None,
             troubled: false,
+            unheard: 0,
             reconnects: 0,
             reopen: None,
             tidy: (0, now),
@@ -1767,7 +1772,7 @@ impl Agent {
         if addressed < gate {
             return; // while a task is going on, the model hears of it all the same: see `ask_meanwhile`
         }
-        self.task.spoken_to();
+        self.spoken_to();
         self.stopped = false;
         self.take_up_again();
         if !self.go_on() || self.settled() {
@@ -1834,7 +1839,7 @@ impl Agent {
         if !self.go_on() || self.settled() {
             return;
         }
-        self.task.spoken_to();
+        self.spoken_to();
         (self.task.addressed, self.stopped) = (addressed, false);
         let (id, spent) = (self.next_id(), self.ledger.model());
         self.task.begun.get_or_insert((now, spent));
@@ -1912,7 +1917,7 @@ impl Agent {
             (self.task.finished, self.task.more) = (None, false);
         }
         if words {
-            self.task.spoken_to();
+            self.spoken_to();
             self.task.addressed = self.task.addressed.max(self.cfg.live.gate);
             self.monitor.for_us = Some(true);
             self.stopped = false;
@@ -1975,6 +1980,7 @@ impl Agent {
             return;
         }
         self.held = None;
+        self.let_hang(self.vision.silence(Duration::from_millis(self.cfg.model.hedge_ms)));
         if self.acting.is_some() || self.flights.values().filter(|f| !f.quick && !f.hedged).count() >= self.cfg.model.max_parallel && !self.give_way(why) {
             self.dirty = true;
             return;
@@ -2072,7 +2078,7 @@ impl Agent {
         }
         let ask = Ask { frame: Some(frame), back, text, marks: (false, false), views, film, think, size, scale, link, open: self.task.open, plain: false };
         // what is asked while the user still talks waits for a word of its own
-        let twin = self.cfg.provider.twice && !looks && !ask.open && !matches!(why, "hedge" | AFRESH | AHEAD);
+        let twin = self.cfg.provider.twice && !looks && !ask.open && !matches!(why, "hedge" | AFRESH | AHEAD) && self.unheard == 0;
         if let Some(hold) = twin.then(|| self.ledger.hold(&self.cfg.provider.model, &self.cfg.provider.tier, images)).flatten() {
             let id = self.next_id();
             self.log.ev("twin", json!({"id": id, "of": id - 1}));
@@ -2095,7 +2101,7 @@ impl Agent {
         let after = Duration::from_millis(self.cfg.provider.plain_after_ms);
         let busy = self.acting.is_some() || self.marking.is_some() || self.paused.is_some() || self.confirm.is_some() || self.look.is_some() || self.held.is_some() || self.task.finished.is_some() && !self.stands_by();
         // one that has begun to write is as good as there
-        if after.is_zero() || busy || self.flights.values().any(|f| f.plain || !f.quick && f.got) {
+        if after.is_zero() || busy || self.unheard > 1 || self.flights.values().any(|f| f.plain || !f.quick && f.got) {
             return;
         }
         let Some((&of, f)) = self.flights.iter_mut().rfind(|(_, f)| f.ask.is_some() && f.ahead.is_none() && f.t0.elapsed() > after) else { return };
@@ -2137,6 +2143,33 @@ impl Agent {
             let usd = f.unsure.iter().flatten().find_map(|k| if let ModelEv::End { usd, .. } = &k.1 { Some(*usd) } else { None });
             self.log.ev("set_aside", json!({"id": id, "ms": f.t0.elapsed().as_millis() as u64, "wanted": wanted, "usd": usd}));
         }
+    }
+
+    /// A question of which nothing is heard for this long is asked once more; if that brings nothing either, the next time comes twice as late.
+    fn patience(&self) -> Duration {
+        let first = self.vision.silence(Duration::from_millis(self.cfg.model.hedge_ms));
+        (first * (1 << self.unheard.min(5))).min(RETRY_MOST.max(first))
+    }
+
+    /// These words are for us. How long the service has been silent about earlier ones does not count for new ones.
+    fn spoken_to(&mut self) {
+        let new = self.task.heard.len() > self.task.meant;
+        self.task.spoken_to();
+        if new {
+            self.from_the_start();
+        }
+    }
+
+    /// Ask as if nothing had gone wrong.
+    fn from_the_start(&mut self) {
+        (self.unheard, self.task.trouble, self.task.again) = (0, 0, None);
+    }
+
+    /// What hangs may still answer, but it takes nobody's place any more. True if there was something.
+    fn let_hang(&mut self, after: Duration) -> bool {
+        // one that can be heard thinking is not late
+        let (ponders, heard) = (self.vision.ponders(), self.vision.lenient());
+        self.flights.values_mut().filter(|f| !f.quick && !f.think && !ponders && f.ahead.is_none() && !f.looks() && !f.got && !f.hedged && if heard { f.heard_of } else { f.t0 }.elapsed() > after).map(|f| f.hedged = true).count() > 0
     }
 
     /// New words in a task that is going on, whoever they are meant for.
@@ -2620,6 +2653,9 @@ impl Agent {
         let by_task = self.by_task();
         let Some(f) = self.flights.get_mut(&id) else { return self.too_late(id, e) };
         f.heard_of = Instant::now();
+        if !f.quick && !matches!(e, ModelEv::Failed(_) | ModelEv::Alive | ModelEv::Coming) {
+            self.unheard = 0;
+        }
         if let Some(kept) = &mut f.ahead {
             f.alive = f.heard_of;
             return kept.push((size, e));
@@ -2726,6 +2762,10 @@ impl Agent {
                             self.task.more |= by_task && newer;
                         }
                     }
+                    // the quick answer has seen no more than the words. If they ask for anything else, that is for the answers that see the
+                    // screen and are on their way already: this one must not take their place. In a long sentence it is not believed that there
+                    // is nothing else. If it was right after all, the answer only comes a little later
+                    Action::ShowAgain { only, .. } if !only || !phrases::is_short(self.task.since(self.task.led)) => self.log.ev("ignored", json!({"id": id, "action": action.name()})),
                     a if a.is_mark() => {
                         // newer words may have changed the question; then the task goes on
                         let last = matches!(a, Action::Reply { finished: true, .. } | Action::Erase { only: true, .. } | Action::ShowAgain { .. });
@@ -2882,6 +2922,10 @@ impl Agent {
                 let known = Trouble::of(&err, self.cfg.provider.api);
                 self.task.trouble = if known.is_some_and(Trouble::lasts) { RETRIES } else { self.task.trouble } + 1;
                 let acted = self.task.steps.iter().any(|s| s.flight == id);
+                // others are still on their way, but the user has watched nothing happen for long enough to be told
+                if let Some(x @ Trouble::Quiet(_)) = known && self.acting.is_none() && !self.flights.values().any(|f| !f.quick && f.got) {
+                    self.trouble(x);
+                }
                 self.flight_over(id, "", None, None);
                 if let Some((_, why)) = self.held.take() {
                     self.ask(why);
@@ -2918,7 +2962,8 @@ impl Agent {
         match self.task.trouble {
             ..=2 => self.ask(why),
             n if n <= RETRIES => {
-                self.task.again = Some(Instant::now() + later(n - 2));
+                let most = if matches!(known, Some(Trouble::Quiet(_))) { QUIET_MOST } else { RETRY_MOST };
+                self.task.again = Some(Instant::now() + later(n - 2).min(most));
                 if let Some(x) = known {
                     self.trouble(x);
                 }
@@ -2933,13 +2978,14 @@ impl Agent {
 
     /// The user has pressed the button beside a trouble, or has done something about it.
     fn try_again(&mut self) {
-        self.task.trouble = 0;
+        self.from_the_start();
         self.no_trouble();
+        self.let_hang(self.patience());
         if self.session.is_none() {
             (self.reopen, self.reconnects) = (None, 0);
             self.open_session();
-        } else if self.task.engaged && self.task.finished.is_none() && self.flights.is_empty() && self.acting.is_none() {
-            (self.task.resting, self.task.again) = (false, None);
+        } else if self.task.engaged && self.task.finished.is_none() && self.flights.values().all(|f| f.quick || f.hedged) && self.acting.is_none() {
+            self.task.resting = false;
             self.ask("retry");
         }
     }
@@ -3142,7 +3188,7 @@ impl Agent {
             Action::MoveMark { id, x, y } => Some(Cmd::Move { id: id.clone(), corner: at((*x, *y)) }),
             Action::Erase { id, .. } => Some(Cmd::Erase { which: id.as_str().into() }),
             Action::Restyle { id, look } => Some(Cmd::Restyle { which: id.as_str().into(), look: *look }),
-            Action::ShowAgain { id } => Some(Cmd::Again { id: id.clone() }),
+            Action::ShowAgain { id, .. } => Some(Cmd::Again { id: id.clone() }),
             _ => None,
         };
         // the user may close a text while it is still being written, or while the model thinks about an older picture
@@ -4137,11 +4183,8 @@ impl Agent {
             });
         }
         // a request without any output for too long gets a twin; whichever answers first counts
-        let hedge = self.vision.silence(Duration::from_millis(self.cfg.model.hedge_ms));
-        // one that can be heard thinking is not late
-        let (ponders, heard) = (self.vision.ponders(), self.vision.lenient());
-        let late = self.flights.values_mut().filter(|f| !f.quick && !f.think && !ponders && f.ahead.is_none() && !f.looks() && !f.got && !f.hedged && if heard { f.heard_of } else { f.t0 }.elapsed() > hedge).map(|f| f.hedged = true).count();
-        if late > 0 && self.acting.is_none() {
+        if self.let_hang(self.patience()) && self.acting.is_none() {
+            self.unheard += 1;
             self.ask("hedge");
         }
         self.ask_afresh(now);

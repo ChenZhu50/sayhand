@@ -27,6 +27,8 @@ pub enum Trouble {
     Unreachable(Api),
     /// The service that the user has brought along is there, and cannot be used for this: the address, the model or what it can do is wrong.
     Unfit,
+    /// The question has arrived, and nothing comes back.
+    Quiet(Api),
     /// The microphone delivers silence.
     Silent,
     /// It cannot be opened, or there is none.
@@ -63,6 +65,8 @@ impl Trouble {
             _ if has(&["country, region", "unsupported_country"]) => Self::Region(api),
             _ if has(&["invalid_api_key", "incorrect api key", "authentication fails", "已在设置中断开", "不是有效的 key"]) || code("401") => Self::Key(api),
             _ if has(&["rate_limit", "overloaded", "server is busy", "server_error"]) || ["429", "500", "502", "503", "529"].iter().any(|n| code(n)) => Self::Busy(api),
+            // it was reached, and then nothing came back
+            _ if has(&["请求超时", "回答中断", "无响应", "回答超时", "took too long"]) && online() => Self::Quiet(api),
             _ if has(&["error sending request", "dns", "连不上", "connect", "timed out", "os error", "超时", "连接", "中断", "无响应"]) => {
                 if online() { Self::Unreachable(api) } else { Self::Offline }
             }
@@ -94,6 +98,7 @@ impl Trouble {
             Self::Offline => t("网络未连接", "No internet connection").into(),
             Self::Unreachable(a) => t(format!("无法连接 {}", who(a)), format!("Can’t reach {}", who(a))),
             Self::Unfit => t("自定义 API 无法使用", "Your API can’t be used").into(),
+            Self::Quiet(a) => t(format!("{} 没有回应", who(a)), format!("{} isn’t responding", who(a))),
             Self::Silent => t("麦克风没有声音", "No sound from the microphone").into(),
             Self::NoMic => t("无法使用麦克风", "The microphone can’t be used").into(),
             Self::Lost => t("未能完成", "Couldn’t finish").into(),
@@ -109,7 +114,7 @@ impl Trouble {
             // where that is paid for is known to nobody here
             Self::Money(Api::Custom) => Cure::Again,
             Self::Used => Cure::Web("usage"),
-            Self::Busy(_) | Self::Offline | Self::Unreachable(_) | Self::Lost => Cure::Again,
+            Self::Busy(_) | Self::Offline | Self::Unreachable(_) | Self::Quiet(_) | Self::Lost => Cure::Again,
             Self::Budget => return None,
         })
     }
@@ -152,12 +157,15 @@ mod tests {
             (r#"HTTP 403 Forbidden: {"error":{"code":"unsupported_country_region_territory"}}"#, OpenAi, Some(Trouble::Region(OpenAi))),
             ("HTTP 503 Service Unavailable: ", DeepSeek, Some(Trouble::Busy(DeepSeek))),
             ("error sending request for url (https://api.deepseek.com/chat/completions)", DeepSeek, Some(Trouble::Unreachable(DeepSeek))),
-            ("请求超时", OpenAi, Some(Trouble::Unreachable(OpenAi))),
+            ("请求超时: deadline has elapsed", OpenAi, Some(Trouble::Quiet(OpenAi))),
+            ("回答中断: deadline has elapsed", DeepSeek, Some(Trouble::Quiet(DeepSeek))),
+            ("连接超时: deadline has elapsed", OpenAi, Some(Trouble::Unreachable(OpenAi))),
             ("ChatGPT 订阅额度已用完，或达到为本程序设置的上限：https://x", OpenAi, Some(Trouble::Used)),
             ("凭据续期失败", OpenAi, None),
             // whoever else is at work
             ("自定义 API：HTTP 401 Key 无效", DeepSeek, Some(Trouble::Key(Api::Custom))),
             ("自定义 API：连不上", OpenAi, Some(Trouble::Unreachable(Api::Custom))),
+            ("自定义 API：回答超时", OpenAi, Some(Trouble::Quiet(Api::Custom))),
             ("自定义 API：这个模型看不了图，不能用来操作电脑", OpenAi, Some(Trouble::Unfit)),
             // part of an id
             ("no such thing: req_a401f4290", OpenAi, None),

@@ -91,7 +91,7 @@ pub enum Action {
     Erase { id: String, only: bool },
     Restyle { id: String, look: Look },
     /// Put a text back that is gone, because the user asks what it said.
-    ShowAgain { id: String },
+    ShowAgain { id: String, only: bool },
     Done,
 }
 
@@ -231,7 +231,7 @@ impl Action {
             "move_mark" => Self::MoveMark { id: s("id")?, x: n("x")?, y: n("y")? },
             "erase" => Self::Erase { id: s("id")?, only: f.get("only").and_then(Value::as_bool).unwrap_or(false) },
             "restyle" => Self::Restyle { id: s("id")?, look: look("plate")? },
-            "show_again" => Self::ShowAgain { id: s("id")? },
+            "show_again" => Self::ShowAgain { id: s("id")?, only: f.get("only").and_then(Value::as_bool).unwrap_or(false) },
             "done" => Self::Done,
             _ => return None,
         })
@@ -428,7 +428,7 @@ impl Action {
             Self::MoveMark { id, x, y } => format!("move_mark({id:?}, {x}, {y})"),
             Self::Erase { id, .. } => format!("erase({id:?})"),
             Self::Restyle { id, .. } => format!("restyle({id:?})"),
-            Self::ShowAgain { id } => format!("show_again({id:?})"),
+            Self::ShowAgain { id, .. } => format!("show_again({id:?})"),
             Self::Done => "done".into(),
         }
     }
@@ -699,7 +699,8 @@ pub fn quick_tools(p: &Prompts, marks: bool, past: bool) -> Value {
             "only": {"type": "boolean", "description": p.tool("quick_erase_only")}})));
     }
     if past {
-        all.push(f("show_again", json!({"id": {"type": "string", "description": p.tool("quick_show_again_id")}})));
+        all.push(f("show_again", json!({"id": {"type": "string", "description": p.tool("quick_show_again_id")},
+            "only": {"type": "boolean", "description": p.tool("quick_show_again_only")}})));
     }
     all.push(f("wait", json!({"for": {"type": "string", "enum": ["user"]}})));
     json!(all)
@@ -865,6 +866,8 @@ mod tests {
         assert!(e.is_mark() && e.private() && a.private(), "text on the screen stays out of the log file");
         assert_eq!(f("erase", r#"{"id":"all"}"#), Action::Erase { id: "all".into(), only: false });
         assert_eq!(f("erase", r#"{"id":"all","only":true}"#).label(), "清除全部标注");
+        assert_eq!(f("show_again", r#"{"id":"r3","only":true}"#), Action::ShowAgain { id: "r3".into(), only: true });
+        assert_eq!(f("show_again", r#"{"id":"r3"}"#), Action::ShowAgain { id: "r3".into(), only: false }, "whoever does not say so is not believed to have read it all");
         assert!(f("restyle", r#"{"id":"all","size":"large","color":"red","plate":"auto"}"#).is_mark());
         let m = f("move_mark", r#"{"id":"r1","x":5,"y":6}"#);
         assert!(m.is_mark() && m.point().is_none() && m.describe() == "move_mark(\"r1\", 5, 6)", "not a step of the mouse");

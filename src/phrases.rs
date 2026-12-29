@@ -50,6 +50,18 @@ pub fn is_tail(words: &str) -> bool {
     words.chars().filter(|c| c.is_alphanumeric()).all(|c| "吧了啊呢哦嗯呀嘛啦哈呃额".contains(c))
 }
 
+/// About as long as "刚才说的啥，再给我看一下" and no longer: whoever says so little hardly asks for two things at once. A character counts one,
+/// a word in letters two.
+pub fn is_short(words: &str) -> bool {
+    let (mut n, mut in_word) = (0, false);
+    for c in words.chars() {
+        let letter = c.is_alphanumeric() && c < '\u{2e80}';
+        n += if letter { 2 * !in_word as usize } else { c.is_alphanumeric() as usize };
+        in_word = letter;
+    }
+    n <= 12
+}
+
 const CUES: [&str; 15] =
     ["不对", "不是", "错了", "算了", "等等", "等一下", "等下", "先别", "别点", "别动", "停一下", "停下", "取消", "不要", "说错"];
 
@@ -69,6 +81,16 @@ pub fn turned_around(heard: &str, added: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_sentence_may_ask_for_more_than_one_thing() {
+        for s in ["刚才说的啥", "刚才说的啥，再给我看一下。", "刚才写的第 3 条是什么", "show me that again please", ""] {
+            assert!(is_short(s), "{s}");
+        }
+        for s in ["写上刚才那条的编号，然后关掉", "这条跟刚才那条是一回事。回一句重复了，写上刚才那条的编号，然后关掉。", "write that number here and close it"] {
+            assert!(!is_short(s), "{s}");
+        }
+    }
 
     #[test]
     fn confirm_is_strict() {

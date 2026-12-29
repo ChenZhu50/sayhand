@@ -453,6 +453,71 @@ async fn a_question_that_hangs_gets_a_twin_even_where_only_one_is_allowed() {
     assert_eq!(r.a.flights.len(), 2, "and no third one");
 }
 
+/// In the exam DeepSeek was silent for two minutes, and was asked again every two and a half seconds.
+#[tokio::test]
+async fn a_service_that_stays_silent_is_asked_later_and_later() {
+    let mut r = rig("silent");
+    (r.a.cfg.model.quick, r.a.cfg.provider.twice) = (false, true);
+    r.hear("点一下确定", 0.9, 0.9);
+    let hedges = |r: &Rig| r.a.flights.values().filter(|f| f.why == "hedge").count();
+    for (ms, n) in [(2600, 1), (2600, 1), (2600, 2), (9000, 2), (1100, 3)] {
+        for f in r.a.flights.values_mut() {
+            (f.t0, f.heard_of) = (f.t0 - Duration::from_millis(ms), f.heard_of - Duration::from_millis(ms));
+        }
+        r.a.on_tick();
+        assert_eq!(hedges(&r), n, "{ms} ms later");
+    }
+    // the first one gives up: the user hears of it, although others are still on their way
+    let silent = || ModelEv::Failed("回答中断: deadline has elapsed".into());
+    let first = *r.a.flights.keys().min().unwrap();
+    assert!(!r.a.troubled);
+    r.a.on_model(first, (1920, 1080), silent());
+    assert!(r.a.troubled && !r.a.flights.is_empty());
+
+    // new words are asked about at once, and then it counts from the start
+    r.hear("，就是右边那个", 0.9, 0.9);
+    assert_eq!((r.asked(), r.a.unheard, r.a.task.trouble), (Some("speech"), 0, 0));
+    r.a.on_tick();
+    assert_eq!(hedges(&r), 3, "nobody else has to ask for the old ones");
+
+    // when nothing is under way any more, the pauses grow as well, but not without end, and only one is asked at a time
+    r.a.unheard = 3;
+    let mut waits = vec![];
+    for _ in 0..12 {
+        for id in r.a.flights.keys().copied().collect::<Vec<_>>() {
+            r.a.on_model(id, (1920, 1080), silent());
+        }
+        if let Some(t) = r.a.task.again {
+            waits.push(t.saturating_duration_since(Instant::now()).as_secs_f64().round() as u64);
+            r.a.task.again = Some(Instant::now());
+        }
+        r.a.on_tick();
+        assert_eq!((r.asked(), r.a.flights.len()), (Some("retry"), 1));
+    }
+    assert!(waits.is_sorted() && waits.last() == Some(&20), "{waits:?}");
+
+    // it is back
+    let id = r.flight();
+    r.answers(id, vec![Action::Click { x: 300, y: 300 }]);
+    assert_eq!((r.presses(), r.a.troubled, r.a.unheard), (vec!["click(300, 300)".to_string()], false, 0));
+}
+
+/// The button beside "没有回应" does something also while the old questions hang.
+#[tokio::test]
+async fn trying_again_does_not_wait_for_what_hangs() {
+    let mut r = rig("again-now");
+    r.a.cfg.model.quick = false;
+    r.hear("点一下确定", 0.9, 0.9);
+    r.a.try_again();
+    assert_eq!(r.a.flights.len(), 1, "that one has only just been asked");
+    for f in r.a.flights.values_mut() {
+        (f.t0, f.heard_of) = (f.t0 - Duration::from_secs(4), f.heard_of - Duration::from_secs(4));
+    }
+    r.a.unheard = 2;
+    r.a.try_again();
+    assert_eq!((r.asked(), r.a.flights.len(), r.a.unheard), (Some("retry"), 2, 0));
+}
+
 #[tokio::test]
 async fn irreversible_step_waits_for_a_clear_yes() {
     for (words, yes) in [("确认。", true), ("不确认", false), ("算了，不要发", false)] {
@@ -977,9 +1042,29 @@ async fn wiping_and_showing_again_need_no_look_at_the_screen() {
     let text = r.quick();
     assert!(text.contains("Texts you wrote that are gone") && text.contains("\"先点这里\""), "known although the task is over: {text}");
     let quick = *r.a.flights.iter().rfind(|(_, f)| f.quick).expect("a quick question").0;
-    r.answers(quick, vec![Action::ShowAgain { id: "t1".into() }]);
+    r.answers(quick, vec![Action::ShowAgain { id: "t1".into(), only: true }]);
     assert_eq!(r.marks(), ["t1"]);
     assert!(r.a.task.finished.is_some() && r.log().contains("show_again(\"t1\") -> shown to the user"));
+}
+
+/// "Write the number of that one, then close this": the quick answer has read only that something from before is mentioned.
+#[tokio::test]
+async fn showing_a_text_again_does_not_stand_for_what_else_was_asked() {
+    let mut r = teach("again-and-more");
+    r.wait_for_question();
+    r.a.flights.clear();
+    r.hear("擦掉吧", 0.9, 0.1);
+    let quick = *r.a.flights.iter().find(|(_, f)| f.quick).expect("a quick question").0;
+    r.answers(quick, vec![Action::Erase { id: "all".into(), only: true }]);
+    r.a.stop_task("完成");
+    r.hear("这条跟刚才那条是一回事，写上刚才那条的编号，然后关掉", 0.9, 0.9);
+    let (quick, id) = (*r.a.flights.iter().rfind(|(_, f)| f.quick).expect("a quick question").0, r.flight());
+    // even if it says that this is all, the sentence is too long for that
+    r.answers(quick, vec![Action::ShowAgain { id: "t1".into(), only: false }, Action::ShowAgain { id: "t1".into(), only: true }]);
+    assert!(r.marks().is_empty() && r.a.task.finished.is_none(), "{}", r.log());
+    assert!(r.a.flights.contains_key(&id), "the one that sees the screen is still asked");
+    r.reply(id, Action::Click { x: 300, y: 300 });
+    assert_eq!(r.presses(), ["click(300, 300)"]);
 }
 
 #[tokio::test]
@@ -3309,7 +3394,7 @@ async fn what_the_user_does_meanwhile_is_told_with_its_place() {
     r.a.touch -= Duration::from_secs(1);
     r.silence(5000);
     assert_eq!(r.asked(), Some(HANDS_OFF));
-    let told = "the user took over mouse and keyboard -> they clicked at (800, 300), then typed something, then scrolled at (820, 310), then clicked on another screen; the screen may be different now";
+    let told = "the user took over mouse and keyboard -> they clicked at (800, 300), then typed something, then scrolled at (820, 310), then clicked on another screen; the screen may be different now, and what they have changed stays as they left it";
     assert!(r.full().contains(told), "{}", r.full());
     // nothing of that is shown to him as a complaint, and the task is still there
     r.a.show_bar();

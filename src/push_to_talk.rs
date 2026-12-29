@@ -443,7 +443,7 @@ impl Agent {
         t.heard += words;
         (t.last_heard, t.touched, t.finished) = (now, now, None);
         (t.engaged, t.addressed, t.think, t.open) = (true, 1.0, false, open);
-        t.spoken_to();
+        self.spoken_to();
     }
 
     pub(super) fn on_written(&mut self, id: u64, words: Result<String, String>, left: Unwritten) {

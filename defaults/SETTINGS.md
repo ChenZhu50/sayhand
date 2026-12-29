@@ -59,7 +59,7 @@ Preferences and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
 - `quick` (GPT false, DeepSeek true): open apps with a separate request without a screenshot, about 0.5 s faster.
 - `film` (true): the model may look at what appeared and vanished a moment ago. Kept in memory only, up to 96 MB.
 - `max_parallel` (GPT 1, DeepSeek 3): how many requests may run at once while the user is speaking.
-- `hedge_ms` (2500): when a request shows no activity for so many milliseconds, send another one and take the quicker answer.
+- `hedge_ms` (2500): when a request shows no activity for so many milliseconds, send another one and take the quicker answer. If that one stays silent as well, the next ones come later and later, until you say something new.
 
 ### [provider.openai] and [provider.deepseek]
 
