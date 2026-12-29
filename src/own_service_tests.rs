@@ -369,7 +369,7 @@ async fn a_press_that_may_have_missed_is_marked_for_the_model() {
 #[tokio::test]
 async fn the_mark_is_where_the_press_went_and_only_right_after_it() {
     let mut r = at_own("cross-at");
-    let small = |small: bool| Some(Pressed { what: "任务栏上的图标".into(), small });
+    let small = |small: bool| Some(Pressed { what: "任务栏上的图标".into(), small, gone: false });
     let press = |r: &mut Rig, y: i32, sm: bool, changed: bool| {
         r.type_in("切过去");
         let id = r.flight();
@@ -390,6 +390,19 @@ async fn the_mark_is_where_the_press_went_and_only_right_after_it() {
     assert_eq!(r.log().matches("not on the taskbar").count(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_word_in_a_menu_bar_is_looked_at_once_more_too() {
+    for (name, what, twice) in [("bar", "顶部菜单栏的「格式」", true), ("top", "顶上的「格式」菜单", true), ("item", "右键菜单里的「删除」", false), ("button", "顶上的「新建」按钮", false)] {
+        let mut all = vec![on(what, false, 500, 500)];
+        all.extend(twice.then(|| calls(&[("point", json!({"x": 600, "y": 500}))])));
+        all.push(done());
+        let mut r = held(&format!("own-menu-{name}"), None);
+        own(&mut r, Places::Thousandths, all, says("")).await;
+        r.type_in("点一下");
+        assert_eq!(r.until("the end", |r| r.a.task.finished.is_some()).await, [if twice { "click(1008, 540)" } else { "click(960, 540)" }], "{what}");
+    }
+}
+
 /// What the model calls small is looked at once more, enlarged, and that is asked once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_small_target_is_looked_at_once_more_before_it_is_pressed() {
@@ -402,11 +415,44 @@ async fn a_small_target_is_looked_at_once_more_before_it_is_pressed() {
     assert_eq!(did, ["click(1008, 540)"]);
     let q = questions(&asked);
     assert!(q.len() == 3 && q[1].to_string().contains("要点的是：保存图标"), "{}", q.len());
-    // it is not to be seen there: the first look counts
+    // no clear answer: the first look counts
     let mut all = steps();
-    all[1] = calls(&[("not_here", json!({}))]);
+    all[1] = calls(&[("point", json!({"x": 6000, "y": 500}))]);
     let mut r = held("own-twice-none", None);
     own(&mut r, Places::Thousandths, all, says("")).await;
     r.type_in("存一下");
     assert_eq!(r.until("the end", |r| r.a.task.finished.is_some()).await, ["click(960, 540)"]);
+}
+
+/// Something else would be pressed, so the model is told and looks again. If it is certain all the same, it may.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_not_there_when_enlarged_is_not_pressed() {
+    let no = || calls(&[("not_here", json!({}))]);
+    let point = || calls(&[("point", json!({"x": 500, "y": 500}))]);
+    let row = |at: i32| calls(&[("act", json!({"steps": [{"do": "click", "target": "写字的地方", "small": false, "x": 100, "y": 100}, {"do": "click", "target": "保存图标", "small": true, "x": at, "y": 500}, {"do": "type_text", "text": "好"}]}))]);
+    // it was somewhere else
+    let mut r = held("own-gone", None);
+    let asked = own(&mut r, Places::Thousandths, vec![on("保存图标", true, 500, 500), no(), on("保存图标", true, 700, 500), point(), done()], says("")).await;
+    r.type_in("存一下");
+    assert_eq!(r.until("the end", |r| r.a.task.finished.is_some()).await, ["click(1344, 540)"]);
+    let q = looking(&asked);
+    assert!(q[1].to_string().contains("not carried out: enlarged, that place does not show “保存图标”"), "{}", q[1]);
+    assert!(r.a.task.trouble == 0 && r.a.task.not_there.is_empty());
+    // it is certain
+    let mut r = held("own-gone-certain", None);
+    own(&mut r, Places::Thousandths, vec![on("保存图标", true, 500, 500), no(), on("保存图标", true, 503, 500), no(), done()], says("")).await;
+    r.type_in("存一下");
+    let did = r.until("the end", |r| r.a.task.finished.is_some()).await;
+    assert!(did.len() == 1 && did[0].starts_with("click(96"), "{did:?}");
+    // it goes on looking in vain: the third time counts
+    let mut r = held("own-gone-thrice", None);
+    own(&mut r, Places::Thousandths, vec![on("保存图标", true, 200, 500), no(), on("保存图标", true, 400, 500), no(), on("保存图标", true, 600, 500), no(), done()], says("")).await;
+    r.type_in("存一下");
+    assert_eq!(r.until("the end", |r| r.a.task.finished.is_some()).await, ["click(1152, 540)"]);
+    // what comes before it is done, what comes after it is not
+    let mut r = held("own-gone-row", None);
+    let asked = own(&mut r, Places::Thousandths, vec![row(500), no(), done()], says("")).await;
+    r.type_in("写好存一下");
+    assert_eq!(r.until("the end", |r| r.a.task.finished.is_some()).await, ["click(192, 108)"]);
+    assert!(looking(&asked)[1].to_string().contains("it came after what could not be done"), "{}", looking(&asked)[1]);
 }

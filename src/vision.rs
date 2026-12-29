@@ -60,13 +60,15 @@ pub struct Target {
     pub what: String,
     /// So small that it may well miss it at the first look.
     pub small: bool,
+    /// The second look has said clearly that nothing of the kind is at that place.
+    pub gone: bool,
 }
 
 impl Target {
     fn of(name: &str, f: &Fields) -> Option<Self> {
         let what = f.closed.get("target").and_then(Value::as_str).map(str::trim).filter(|w| !w.is_empty())?;
         let presses = ["click", "double_click", "right_click"].contains(&name);
-        presses.then(|| Self { what: what.into(), small: f.closed.get("small").and_then(Value::as_bool).unwrap_or(false) })
+        presses.then(|| Self { what: what.into(), gone: false, small: f.closed.get("small").and_then(Value::as_bool).unwrap_or(false) })
     }
 }
 
@@ -762,7 +764,7 @@ impl Vision {
         bail!("连接提前结束")
     }
 
-    /// Where on this enlarged part of the screen the thing really is. None: it says that it is not there, or does not say where.
+    /// Where on this enlarged part of the screen the thing really is. None: it says that it is not there.
     async fn find(&self, picture: &str, (w, h): (u32, u32), what: &str, hold: Hold) -> Result<Option<(f64, f64)>> {
         let p = &self.prompts;
         let places = self.places();
@@ -773,14 +775,17 @@ impl Vision {
             "tools": second_look_tools(p), "input": [{"role": "user", "content": content}]});
         let r = self.whole_answer(body).await?;
         hold.settle(token_cost(&self.provider.model, &self.provider.price, "", &r["usage"]), json!({"model": self.provider.model, "second_look": true, "usage": r["usage"]}));
-        let call = r["output"].as_array().into_iter().flatten().find(|o| o["type"] == "function_call" && o["name"] == "point");
-        let Some(f) = call.and_then(|c| c["arguments"].as_str()).map(|a| fields(a).closed) else { return Ok(None) };
+        let called = |name: &str| r["output"].as_array().into_iter().flatten().find(|o| o["type"] == "function_call" && o["name"] == name);
+        let Some(call) = called("point") else {
+            return if called("not_here").is_some() { Ok(None) } else { bail!("no clear answer") };
+        };
+        let f = fields(call["arguments"].as_str().unwrap_or("")).closed;
         let on = |k: &str, most: u32| f.get(k).and_then(Value::as_f64).filter(|v| (0.0..=most as f64).contains(v));
-        Ok(on("x", across).zip(on("y", down)).map(|p| places.pixel(p, (w, h))))
+        Ok(Some(places.pixel(on("x", across).zip(on("y", down)).context("no clear answer")?, (w, h))))
     }
 
     /// The same step, but at the place where a second look finds its target.
-    async fn look_twice(self, whole: Whole, frame: Arc<Frame>, action: Action, call: String, target: Target, holds: Vec<Hold>, looked: Looked) -> ModelEv {
+    async fn look_twice(self, whole: Whole, frame: Arc<Frame>, action: Action, call: String, mut target: Target, holds: Vec<Hold>, looked: Looked) -> ModelEv {
         let (t0, at) = (Instant::now(), action.point().unwrap_or_default());
         let (near, quality) = (whole.near(at), self.quality);
         // what each answer says, and what went wrong
@@ -811,10 +816,13 @@ impl Vision {
         };
         let agreed = tokio::time::timeout(SECOND_LOOK, asking).await;
         let to = votes.pick(agreed.as_ref().is_ok_and(|ok| *ok));
+        let (over, failed) = (agreed.is_ok(), trouble.len());
         let mut entry = json!({"ms": t0.elapsed().as_millis() as u64, "moved": [to.0 - at.0, to.1 - at.1], "agreed": agreed.ok(), "trouble": trouble});
         if votes.missed > 0 {
             entry["not_here"] = json!(votes.missed);
         }
+        // who did not answer has not said so
+        target.gone = over && votes.missed > votes.said.len() + failed;
         looked.lock().unwrap().push(entry);
         ModelEv::Call { action: action.with_points(|_| to), call, target: Some(target) }
     }
@@ -975,7 +983,7 @@ impl Vision {
                     let read = reader.feed(&e, &mut |e| came.push(e));
                     for e in came {
                         let small = match &e {
-                            ModelEv::Call { action, target: Some(t), .. } => t.small | (rows && row.close(action.point(), size.0)),
+                            ModelEv::Call { action, target: Some(t), .. } => t.small | (rows && row.close(action.point(), size.0)) | in_menu_bar(&t.what),
                             _ => false,
                         };
                         match (e, twice.as_ref().filter(|_| small)) {
@@ -997,7 +1005,7 @@ impl Vision {
     }
 }
 
-/// Votes from the second look: `Some` is a coordinate on the whole image, `None` is `not_here` or unreadable.
+/// Votes from the second look: `Some` is a coordinate on the whole image, `None` is `not_here`.
 struct SecondLook {
     at: (i32, i32),
     said: Vec<(i32, i32)>,
@@ -1038,6 +1046,13 @@ impl SecondLook {
         }
         self.said.iter().copied().min_by_key(|p| (p.0 - self.at.0).abs() + (p.1 - self.at.1).abs()).unwrap_or(self.at)
     }
+}
+
+/// A word in the menu bar at the top of a window. The model does not call it small, and often lands on the one beside it.
+fn in_menu_bar(what: &str) -> bool {
+    let w = what.to_lowercase();
+    let has = |any: &[&str]| any.iter().any(|p| w.contains(p));
+    has(&["菜单栏", "menu bar"]) || has(&["菜单", "menu"]) && has(&["顶部", "顶上", "top"])
 }
 
 /// The places one answer presses. Several close together, such as the keys of a calculator, are where the model is off by one:

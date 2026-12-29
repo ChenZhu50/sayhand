@@ -170,6 +170,12 @@ const WRITTEN_SHOWN: usize = 500;
 /// The place it is to go to does not exist. At the edge, where it was moved to at first, there may be something else to press.
 const BESIDE: &str = "not carried out: there is no such place on the picture";
 const UNREAD_SHOWN: usize = 300;
+/// An enlarged look has not found there what it wanted to press: something else would be pressed.
+const NOT_THERE: &str = "not carried out: enlarged, that place does not show";
+/// If it wants to press the same place all the same, it may. So near is the same.
+const SAME_PLACE: i32 = 12;
+/// And after so many in a row nobody stands in its way any more.
+const NOT_THERE_MOST: usize = 2;
 /// The ways in which the user stops a task.
 const SAID_STOP: &str = "用户要求停止";
 const HOTKEY_STOP: &str = "连按两次 Esc";
@@ -389,6 +395,8 @@ struct Task {
     again: Option<Instant>,
     /// The newest answer that wanted to press something was sent back because its target had changed.
     sent_back: bool,
+    /// Where it wanted to press something that a second look did not find there, since the last press.
+    not_there: Vec<(i32, i32)>,
     /// The newest words are a whole sentence: they were typed, or the key was let go after them.
     whole: bool,
     /// Somebody goes on speaking, or more is on its way.
@@ -403,6 +411,11 @@ struct Task {
 }
 
 impl Task {
+    /// Whether it wants to press there although it has been told that a second look did not find it at that place.
+    fn insists(&self, p: (i32, i32)) -> bool {
+        self.not_there.len() >= NOT_THERE_MOST || self.not_there.iter().any(|o| (o.0 - p.0).abs().max((o.1 - p.1).abs()) <= SAME_PLACE)
+    }
+
     fn new(id: u64, whole: bool) -> Self {
         let now = Instant::now();
         Self {
@@ -452,6 +465,7 @@ impl Task {
             spoken: now,
             again: None,
             sent_back: false,
+            not_there: vec![],
             whole,
             open: false,
             begun: None,
@@ -1834,6 +1848,10 @@ impl Agent {
         if self.live_opens() && phrases::turned_around(&self.task.heard, text.len()) {
             self.turned = Some(now);
         }
+        // with Live that is for Live to say
+        if self.open_mic() && phrases::turned_around(&self.task.heard, text.len()) {
+            self.task.thinks_anew();
+        }
         // the request may be turning around: nothing decided before these words may still be carried out
         if self.confirm.is_none() && phrases::turned_around(&self.task.heard, text.len()) && (self.acting.is_some() || !self.flights.is_empty()) {
             self.log.ev("turned_around", json!({}));
@@ -2475,7 +2493,7 @@ impl Agent {
             let first = |what: &str| all.iter().any(|a| a.1.starts_with(what));
             let left = match () {
                 _ if first(UNREAD) => "not carried out: it came after what could not be read",
-                _ if first(BESIDE) => "not carried out: it came after what could not be done",
+                _ if first(BESIDE) || first(NOT_THERE) => "not carried out: it came after what could not be done",
                 _ => "not carried out: something else came first",
             };
             let text = match (all.as_slice(), asked) {
@@ -2838,6 +2856,15 @@ impl Agent {
                     say!("→ 坐标不在画面内，已退回模型重写");
                     self.send_back(id, &action.name(), format!("{BESIDE}: ({}, {}); it is {}x{}", p.0, p.1, size.0, size.1), call);
                 }
+            }
+            ModelEv::Call { action, call, target: Some(t) } if !only_marks && t.gone && !f.quick && self.acting.as_ref().is_none_or(|a| a.flight == id && !a.closed)
+                && let Some((x, y)) = action.point().map(|p| frame.to_desktop(p.0, p.1, size)) && !self.task.insists((x, y)) =>
+            {
+                (f.got, f.won, f.misread) = (true, true, true);
+                self.task.not_there.push((x, y));
+                self.log.ev("not_there", json!({"id": id, "ms": ms, "action": action.name(), "on": self.log.private(&t.what), "at": [x, y]}));
+                say!("→ 放大后没找到要点的目标，已退回模型重新看");
+                self.send_back(id, &action.name(), format!("{NOT_THERE} “{}”. Find it on the new screenshot and press it where it is; if you are certain that it is this place, press it again", clip(&t.what, WHAT)), call);
             }
             ModelEv::Coming => f.alive = Instant::now(),
             ModelEv::Alive => {}
@@ -3718,6 +3745,9 @@ impl Agent {
             f.used = true;
         }
         let (flight, point) = (a.flight, action.point());
+        if action.presses() {
+            self.task.not_there.clear();
+        }
         a.idle = None;
         let job = Job::Do { gen_: a.generation, step: id, action: action.clone(), basis: a.basis.clone(), follows: row };
         a.pressed.extend(point);

@@ -225,7 +225,8 @@ async fn a_plan_comes_first_where_one_is_needed() {
     assert!(thinks(&r).iter().all(|t| !t.0), "{:?}", thinks(&r));
     assert_eq!(r.a.task.weighed, r.a.task.heard.len(), "and it is asked about all of it");
     hard(&mut r, Ok(true));
-    r.said("停。", 900, false);
+    r.a.task.last_heard -= Duration::from_secs(3);
+    r.said("停。", 700, false);
     assert!(!r.a.task.think && r.a.task.weighed == 0);
     // a few words more about the same thing are asked about, but not a mere yes
     let mut r = open_for("open-plan-few-words", Api::Custom);
