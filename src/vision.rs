@@ -393,7 +393,7 @@ impl Vision {
         match self.provider.api {
             _ if small => f.size_in(self.provider.small_height),
             Api::OpenAi => f.size_in(FULL),
-            Api::DeepSeek => crops::kept(f.w, f.h, 1.0),
+            Api::DeepSeek | Api::Custom => crops::kept(f.w, f.h, 1.0),
         }
     }
 

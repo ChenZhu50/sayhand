@@ -1231,7 +1231,7 @@ fn deepseek_alone_is_enough() {
     std::fs::write(dir.join("s.toml"), include_str!("../defaults/settings.toml")).unwrap();
     let c = Config::load(&dir.join("s.toml"), Some("deepseek"), None).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    let Transcribe { url, key_env, api, .. } = c.transcriber().unwrap();
+    let Transcribe { url, key_env, api, .. } = c.transcriber().unwrap().unwrap();
     assert!(c.duplex().is_none() && api == Api::DeepSeek);
     assert_eq!((c.provider.key_env.as_str(), key_env.as_str()), ("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY"));
     assert!([&c.provider.url, &url].iter().all(|u| u.starts_with("https://api.deepseek.com")));

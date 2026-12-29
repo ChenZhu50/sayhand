@@ -241,12 +241,15 @@ async fn models(p: &Arc<chatgpt::Plan>, cfg: &config::Config) -> Result<()> {
 /// How the user's words get to the model. Only the keys that are needed are asked for.
 fn hearing(cfg: &config::Config, http: &reqwest::Client) -> Result<Hearing> {
     if let Some(live) = cfg.duplex() {
-        let key = cfg.key(&live.key_env).with_context(|| format!("{} 需要 API key，ChatGPT 订阅不包含语音接口；也可以将 [provider.{}] live 设为 \"\"", live.model, cfg.provider.name))?;
+        let key = cfg.key(&live.key_env).with_context(|| format!("{} 需要 API key，ChatGPT 订阅不包含语音接口；也可以将 [hear] always 设为 false", live.model))?;
         return Ok(Hearing::Always { live, key, http: http.clone() });
     }
-    let to = cfg.transcriber().map_err(anyhow::Error::msg)?;
+    let Some(to) = cfg.transcriber().map_err(anyhow::Error::msg)? else {
+        println!("没有选择由谁听写，仅支持文字输入");
+        return Ok(Hearing::Held(None));
+    };
     if cfg.hears_all() {
-        let key = cfg.key(&to.key_env).with_context(|| format!("不按键说话需要转写服务的 key；也可以将 [provider.{}] live 设为 \"\"", cfg.provider.name))?;
+        let key = cfg.key(&to.key_env).context("不按键说话需要转写服务的 key；也可以将 [hear] always 设为 false")?;
         return Ok(Hearing::Open(Arc::new(transcriber::Transcriber::new(to, key)?)));
     }
     Ok(Hearing::Held(match cfg.key(&to.key_env) {
@@ -268,10 +271,11 @@ fn check(cfg: &config::Config) -> Result<()> {
     }
     match (cfg.duplex(), cfg.transcriber()) {
         (Some(l), _) => println!("语音：{}（{}），{}，{}", l.model, if l.watch { "音频和屏幕" } else { "仅音频" }, l.url, key(&l.key_env)),
-        (None, Ok(t)) => {
+        (None, Ok(Some(t))) => {
             let how = if cfg.hears_all() { "直接说话".into() } else { format!("按住 {}", keys::pretty(&cfg.hotkeys.talk)) };
             println!("语音：{how}，{} {}，{}，{}", t.api.name(), t.model, t.url, key(&t.key_env))
         }
+        (None, Ok(None)) => println!("语音：无，仅支持文字输入"),
         (None, Err(e)) => println!("语音：{e}"),
     }
     match audio::find_mic(&cfg.audio.microphone) {
@@ -411,7 +415,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     let screens = view.displays().len() > 1;
     let line = Some(match cfg.provider.api {
         config::Api::OpenAi => conversation::Line::new(&cfg.provider.at("responses"), auth.clone(), log.clone()).on_one_lane(auth.plan().is_some()),
-        config::Api::DeepSeek => conversation::Line::telling_all(cfg.provider.clone(), auth.clone(), log.clone(), http.clone()),
+        config::Api::DeepSeek | config::Api::Custom => conversation::Line::telling_all(cfg.provider.clone(), auth.clone(), log.clone(), http.clone()),
     });
     let elevated = input::we_are_elevated() && sim.is_none();
     let case = prompts::Case { screens, small: cfg.provider.small_height > 0, parts: cfg.provider.api == config::Api::DeepSeek, twice: cfg.provider.second_look, ahead: whole && talk.is_some(), ask_first: cfg.session.ask_first, elevated, whole, film: cfg.model.film, open_task: cfg.live.open_task, memory: memory.is_some(), records: memory.as_ref().is_some_and(|m| m.records()), english: cfg.lang() == config::Lang::En, short_wait: cfg.looks_early(), wipe_step: cfg.wipes_along() };

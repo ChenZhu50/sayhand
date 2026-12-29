@@ -27,8 +27,6 @@ small_height = 600                 # screenshot size: as many pixels as a 16:9 p
 keep_tokens = 32000                # drop old screenshots when the conversation exceeds this
 url = "https://api.openai.com/v1"
 key_env = "OPENAI_API_KEY"
-live = ""                          # "": the microphone is open only while you hold a key ([hotkeys] talk); "gpt-live-1.2": just talk, a speech model listens all the time, USD 0.05 per minute
-transcribe = "openai"              # speech to text with live = "": openai | deepseek
 
 [provider.deepseek]
 model = "deepseek-flash"           # needs image input
@@ -44,8 +42,18 @@ halves = false                     # attach enlarged left and right halves to ev
 keep_tokens = 48000                # the whole conversation is sent every time: more makes every step a little slower, less makes it forget what it has read and read it again
 url = "https://api.deepseek.com"
 key_env = "DEEPSEEK_API_KEY"
-live = ""                          # "": the microphone is open only while you hold a key ([hotkeys] talk); "deepseek": just talk, the microphone stays open and nothing is sent while nobody speaks; "gpt-live-1.2" works here too and needs an OpenAI key
-transcribe = "deepseek"
+
+[hear]                             # who writes down what you say. It has nothing to do with who does the work
+# by = "openai"                    # openai | deepseek | custom, see [transcribe.custom] | none: typing only. Without this line: the maker of the model, or whoever there is a key for
+always = false                     # false: the microphone is open only while you hold a key ([hotkeys] talk). true: just talk. With openai a speech model listens all the time, USD 0.05 per minute; with the others the microphone stays open and nothing is sent while nobody speaks
+
+# Your own service, as entered in the settings window. Its key is kept there, or in the variable named by key_env.
+# [provider.custom]
+# url = "https://example.com/v1"
+# model = "name"
+# [transcribe.custom]              # the same for speech
+# url = "https://example.com/v1"
+# model = "name"
 
 # Custom provider: any name, unset keys come from `api`. Its prompts are created in prompts/<name>/.
 # [provider.cheap]
@@ -53,12 +61,13 @@ transcribe = "deepseek"
 # model = "gpt-6-luna"
 # price = { input = 0.1, cached = 0.01, written = 0.125, output = 0.5 }   # USD per 1M tokens, for unknown models
 
-[live]                             # used when `live` is set
+[live]                             # used with [hear] always = true
+model = "gpt-live-1.2"             # what listens all the time when OpenAI does it
 watch = false                      # true: stream the screen to Live as well, USD 0.02 per minute more
 decide = "gpt-6-luna"              # decides whether to plan before the first step
 # how early it acts, see [live] in SETTINGS.md
 gate = 0.6                         # with GPT Live: speech counts as addressed to the assistant from this probability (0-1) on; lower: also reacts to other talk
-deepseek_gate = 0.5                # the same with live = "deepseek": lower reacts to more, higher misses more of what you say to it
+deepseek_gate = 0.5                # the same with everybody else: lower reacts to more, higher misses more of what you say to it
 # act_gate = 0.3                   # openai: 0.6. With GPT Live: send the words with a screenshot at once when "a step can be done now" is at least this probable (0-1)
 open_apps = false                  # Live itself says which app to open, instead of [model] quick; sends the names of the apps in the start menu to OpenAI
 open_gate = 0.8                    # and has to be this sure of it (0-1)
@@ -99,12 +108,12 @@ ask_first = true                   # confirm irreversible steps (send, delete, p
 go_on_s = 0.8                      # after a click or key of yours, look again and go on from there once you have kept still this long (moving the mouse does not count); longer each time it happens; 0: wait for your words
 task_clear_s = 45                  # drop unnamed tasks after this many idle seconds
 wait_screen_s = 600                # look again after waiting this long for the screen to change
-away_s = 1800                      # disconnect after this many seconds without speech or input; 0: never. Not with live = "deepseek", where silence costs nothing
+away_s = 1800                      # disconnect after this many seconds without speech or input; 0: never. Only with GPT Live, silence costs nothing with the others
 
 [hotkeys]
 toggle  = "ctrl+alt+shift+f9"      # start / stop the session
 confirm = "ctrl+alt+shift+enter"   # confirm an irreversible step
-talk    = "f8"                     # hold it to talk, with live = "". One key: f1-f24, insert, home, end, pageup, pagedown, pause, scrolllock, printscreen, menu, right_ctrl, right_alt, mouse4, mouse5 (the side buttons); or modifiers together, such as ctrl+alt, ctrl+win, alt+shift. No other program sees it while it is held
+talk    = "f8"                     # hold it to talk, with [hear] always = false. One key: f1-f24, insert, home, end, pageup, pagedown, pause, scrolllock, printscreen, menu, right_ctrl, right_alt, mouse4, mouse5 (the side buttons); or modifiers together, such as ctrl+alt, ctrl+win, alt+shift. No other program sees it while it is held
 
 [audio]
 microphone = ""                    # part of the device name; "": Windows default

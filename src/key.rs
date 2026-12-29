@@ -41,6 +41,11 @@ impl Key {
         v
     }
 
+    /// Enough of it for the user to know which one it is, and of no use to anybody else.
+    pub fn tail(&self) -> &str {
+        if self.0.len() < 12 { "" } else { &self.0[self.0.len() - 4..] }
+    }
+
     /// Strip the key, and anything that looks like one, from text that came back from outside.
     pub fn redact(&self, s: &str) -> String {
         let s = s.replace(&self.0, "[key]");
@@ -115,6 +120,7 @@ mod tests {
     #[test]
     fn whatever_else_was_on_the_clipboard_is_no_key() {
         assert!(Key::from("K", " abc-123\r\n").is_ok_and(|k| k.0 == "abc-123"));
+        assert_eq!(["sk-0123456789", "sk-01234567"].map(|k| Key::fake(k).tail().to_string()), ["6789", ""], "never most of it");
         for s in ["", " ", "粘贴 key", "a b", "a\nb"] {
             let e = Key::from("K", s).err().unwrap().to_string();
             assert!(e.contains('K') && (s.trim().is_empty() || !e.contains(s)), "{e}");

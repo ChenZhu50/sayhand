@@ -71,8 +71,6 @@ Preferences and history are kept on this PC only, in `%USERPROFILE%\.sayhand`.
 - `small_height` (600, 0): size of the screenshots, as the height of a 16:9 picture. 0: the largest size the model takes.
 - `keep_tokens` (32000, 48000): drop old screenshots when the conversation gets longer than this. DeepSeek is sent the whole conversation every time, so more makes every step slower, and less makes it forget what it has read.
 - `url`, `key_env`: the address of the service, and the name of the key. `key_env` is a name, not the key itself.
-- `live` (`""`): how to talk. `""`: hold a key. `"gpt-live-1.2"`: just talk, a speech model of OpenAI listens all the time, USD 0.05 per minute, needs an OpenAI key. `"deepseek"`: just talk, for DeepSeek only, nothing is sent while nobody speaks.
-- `transcribe` (`"openai"`, `"deepseek"`): who writes down what is said. Not used with `live = "gpt-live-1.2"`.
 
 DeepSeek only:
 
@@ -85,18 +83,30 @@ DeepSeek only:
 
 `preset` from earlier versions means nothing any more and can be deleted.
 
-### A model of your own
+### [hear]
+
+Who writes down what the user says. It has nothing to do with who does the work: a ChatGPT plan can work while DeepSeek listens.
+
+- `by`: `"openai"`, `"deepseek"`, `"custom"`, or `"none"` for typing only. Each needs a key; a ChatGPT plan does not include speech. Without this line it is the maker of the model, or whoever there is a key for.
+- `always` (false): false: the microphone is open only while a key is held. true: just talk. With `openai` a speech model listens all the time, USD 0.05 per minute; with the others nothing is sent while nobody speaks.
+
+### Your own service
+
+The settings window writes it: `url` and `model` in `[provider.custom]` for the one that works, and in `[transcribe.custom]` for the one that writes down speech. Then `[model] provider = "custom"` or `[hear] by = "custom"`. The keys are not in this file.
+
+### More models
 
 Choose any name and write `[provider.<name>]` with `api = "openai"` or `"deepseek"` for the protocol. What you leave out is taken from that protocol's defaults. `price = { input = , cached = , written = , output = }` is in USD per million tokens and only serves to estimate the cost. Then set `[model] provider` to that name. Its prompts are in `prompts\<name>\`.
 
 ### [live]
 
-When it starts to act. "Just talk" means: only when `live` is not empty.
+When it starts to act. "Just talk" means: only with `[hear] always = true`.
 
+- `model` (`"gpt-live-1.2"`): the speech model that listens all the time with GPT.
 - `watch` (false): just talk, GPT: stream the screen to the speech model as well, USD 0.02 per minute more.
 - `decide` (`"gpt-6-luna"`): the model that decides whether to plan before the first step.
 - `gate` (0.6): just talk, GPT: how sure it has to be that the user means it, 0 to 1.
-- `deepseek_gate` (0.5): the same with `live = "deepseek"`.
+- `deepseek_gate` (0.5): the same when somebody else than GPT listens.
 - `act_gate` (GPT 0.6, DeepSeek 0.3): just talk, GPT: how sure it has to be that something can be done now, 0 to 1.
 - `ask_every_ms` (GPT 2000, DeepSeek 1000): while the user is speaking, check at least this often whether something can be done. 0: not by the clock; otherwise 500 to 60000.
 - `pause_ms` (700): check after a pause of this length, 200 to 10000.
@@ -105,7 +115,7 @@ When it starts to act. "Just talk" means: only when `live` is not empty.
 - `task_talk_s` (120): after so many seconds of talk that has nothing to do with the task, `gate` decides again. 0: never.
 - `task_quiet_s` (600): after so many seconds of silence a task with a name is over. 0: never.
 
-### [transcribe.openai] and [transcribe.deepseek]
+### [transcribe.openai], [transcribe.deepseek] and [transcribe.custom]
 
 - `streaming_model` (`"gpt-live-transcribe"`): writes while the user speaks. `""`: write at every pause instead.
 - `streaming_delay` (`"low"`): `minimal`, `low`, `medium`, `high`, `xhigh`. Less is quicker and mishears more.

@@ -6,10 +6,12 @@
 //! still wants it or not, takes the place of the one before.
 //!
 //! DeepSeek has nothing like that: it remembers nothing, and there is no connection to keep. There every question is a request of its own
-//! that brings along everything said before it, which is kept here. For everybody else this looks like a connection that never breaks.
+//! that brings along everything said before it, which is kept here. For everybody else this looks like a connection that never breaks. The
+//! same goes for the services the user brings along, which speak languages of their own, see `wire`: there what was said is kept as they have it.
 use crate::auth::Auth;
 use crate::config::Provider;
 use crate::log::Log;
+use crate::wire::{Manner, Service};
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -78,6 +80,14 @@ fn as_kept(message: &mut Value) {
     }
 }
 
+/// The question for a service with a language of its own. `body`: all of it except what was said. `said`: that, one after the other, as the
+/// service has it.
+fn in_its_words(m: &Manner, body: &Value, said: &str) -> Bytes {
+    let (head, rules) = (m.head(body).to_string(), m.rules(body).map(|r| r.to_string()).unwrap_or_default());
+    let between = if rules.is_empty() || said.is_empty() { "" } else { "," };
+    format!("{{\"{}\":[{rules}{between}{said}],{}", m.format.field(), &head[1..]).into()
+}
+
 #[derive(Default)]
 struct State {
     /// Counts the connections: what was said on an earlier one is gone.
@@ -104,6 +114,8 @@ pub struct Line {
     log: Log,
     /// Set for a service that remembers nothing.
     http: Option<(reqwest::Client, Provider)>,
+    /// One that the user has brought along.
+    service: Option<Arc<Service>>,
     /// There is only the lane without a name.
     single: bool,
     state: Arc<Mutex<State>>,
@@ -123,7 +135,7 @@ fn last(kind: &str) -> bool {
 impl Line {
     /// `url`: the address for ordinary requests.
     pub fn new(url: &str, auth: Auth, log: Log) -> Self {
-        Self { url: url.replacen("http", "ws", 1), auth, log, http: None, single: false, state: Arc::default() }
+        Self { url: url.replacen("http", "ws", 1), auth, log, http: None, service: None, single: false, state: Arc::default() }
     }
 
     /// Without names for the lanes, if that is so.
@@ -137,7 +149,12 @@ impl Line {
 
     /// For a service that remembers nothing.
     pub fn telling_all(to: Provider, auth: Auth, log: Log, http: reqwest::Client) -> Self {
-        Self { url: String::new(), auth, log, http: Some((http, to)), single: false, state: Arc::default() }
+        Self { url: String::new(), auth, log, http: Some((http, to)), service: None, single: false, state: Arc::default() }
+    }
+
+    /// Of all services that remember nothing this one is asked, in its own language.
+    pub fn at_service(self, service: Option<Arc<Service>>) -> Self {
+        Self { service, ..self }
     }
 
     /// The number of the connection, if there is one that can be used now.
@@ -303,17 +320,43 @@ impl Line {
             };
             (before, format!("lane-{}", s.turn))
         };
-        let written = |as_: fn(&mut Value)| new.as_ref().and_then(Value::as_array).into_iter().flatten().map(move |i| {
-            let mut i = i.clone();
-            as_(&mut i);
-            Arc::<str>::from(i.to_string())
-        });
+        let manner = self.service.as_ref().map(|s| s.manner());
+        let written = |as_: fn(&mut Value)| -> Vec<Arc<str>> {
+            let mut all: Vec<Value> = new.as_ref().and_then(Value::as_array).cloned().unwrap_or_default();
+            all.iter_mut().for_each(as_);
+            let all = match &manner {
+                Some(m) => m.said(&Value::Array(all)),
+                None => all,
+            };
+            all.into_iter().map(|i| i.to_string().into()).collect()
+        };
         // the pictures are put into the request as they are, not read and written again each time
-        let rest = body.to_string();
         let whole = said.iter().cloned().chain(written(as_sent)).collect::<Vec<_>>().join(",");
-        let whole = format!("{{\"input\":[{whole}],{}", &rest[1..]);
         said.extend(written(as_kept));
         let (http, to, me) = (http.clone(), to.clone(), self.clone());
+        if let Some(service) = self.service.clone() {
+            tokio::spawn(async move {
+                let went = async {
+                    let auth = me.auth.header().await?;
+                    let mut answer = service.ask(&http, Some(&auth), |m| in_its_words(m, &body, &whole)).await?;
+                    while let Some(v) = answer.next().await? {
+                        if v["type"] == "response.completed" {
+                            me.keep(number, &v["response"]["id"], service.manner().kept(&v["response"]["kept"]), std::mem::take(&mut said));
+                        }
+                        // nobody waits for it any more: that also ends the request
+                        if tx.send(v).is_err() {
+                            break;
+                        }
+                    }
+                    anyhow::Ok(())
+                };
+                if let Err(e) = went.await {
+                    let _ = tx.send(json!({"type": "error", "message": me.auth.redact(&format!("{e:#}"))}));
+                }
+            });
+            return Ok(Answer { lane, events });
+        }
+        let whole = format!("{{\"input\":[{whole}],{}", &body.to_string()[1..]);
         tokio::spawn(async move {
             let went = async {
                 let r = post(&http, &to, &me.auth.header().await?, whole.into()).await?;
@@ -327,7 +370,8 @@ impl Line {
                         let line: Vec<u8> = buf.drain(..=p).collect();
                         let Some(v) = crate::vision::sse_json(&line) else { continue };
                         if v["type"] == "response.completed" {
-                            me.keep(number, &v["response"], std::mem::take(&mut said));
+                            let r = &v["response"];
+                            me.keep(number, &r["id"], r["output"].as_array().cloned().unwrap_or_default(), std::mem::take(&mut said));
                         }
                         // nobody waits for it any more: that also ends the request
                         if tx.send(v).is_err() {
@@ -346,9 +390,9 @@ impl Line {
 
     /// This answer can be gone on from. All of it belongs to the conversation: DeepSeek turns down a request without the thoughts that
     /// led to an earlier step.
-    fn keep(&self, number: u64, answer: &Value, mut said: Vec<Arc<str>>) {
-        let Some(id) = answer["id"].as_str() else { return };
-        said.extend(answer["output"].as_array().into_iter().flatten().map(|i| i.to_string().into()));
+    fn keep(&self, number: u64, id: &Value, answer: Vec<Value>, mut said: Vec<Arc<str>>) {
+        let Some(id) = id.as_str() else { return };
+        said.extend(answer.into_iter().map(|i| i.to_string().into()));
         let mut s = self.state.lock().unwrap();
         if s.number == number {
             s.told.push_back((id.into(), said));

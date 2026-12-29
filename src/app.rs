@@ -241,7 +241,7 @@ impl App {
             Wish::Line(l) => self.send(Ev::Typed(Typed::Line(l))),
             Wish::Press(Press::Menu) => self.menu(),
             Wish::Mend(x) => match x.cure() {
-                Some(Cure::Settings(page)) => self.settings(page),
+                Some(Cure::Settings) => self.settings(self.accounts().page_about(x)),
                 Some(Cure::Web(what)) => settings_window::show(what),
                 _ => self.send(Ev::Guard(GuardEv::Again)),
             },
@@ -347,7 +347,7 @@ async fn engine(app: Arc<App>, mut orders: UnboundedReceiver<Order>) {
         app.settings("");
     }
     loop {
-        let mut trouble = None;
+        let (mut trouble, mut page) = (None, "");
         if app.guiding() {
             app.ball.engine(Engine::Off);
         } else if app.accounts().ready() {
@@ -360,6 +360,7 @@ async fn engine(app: Arc<App>, mut orders: UnboundedReceiver<Order>) {
                 End::Failed(why) => {
                     let known = Trouble::of(&why, app.accounts().api());
                     trouble = Some(known.and_then(Trouble::cure).unwrap_or(Cure::Again));
+                    page = known.map_or("", |k| app.accounts().page_about(k));
                     app.ball.engine(match known {
                         Some(k) => Engine::Trouble { text: k.text(), button: k.button().into(), why: String::new() },
                         None => Engine::Trouble { text: t("未能启动", "Couldn’t start").into(), button: t("重试", "Try again").into(), why },
@@ -367,7 +368,7 @@ async fn engine(app: Arc<App>, mut orders: UnboundedReceiver<Order>) {
                 }
             }
         } else {
-            trouble = Some(Cure::Settings(""));
+            trouble = Some(Cure::Settings);
             app.ball.engine(Engine::Trouble { text: t("未连接账号", "No account").into(), button: t("连接", "Connect").into(), why: String::new() });
         }
         loop {
@@ -376,7 +377,7 @@ async fn engine(app: Arc<App>, mut orders: UnboundedReceiver<Order>) {
                 Some(Order::Changed { .. }) => break,
                 Some(Order::Wish(Wish::Press(Press::Mend))) => match trouble {
                     Some(Cure::Again) => break,
-                    Some(Cure::Settings(page)) => app.settings(page),
+                    Some(Cure::Settings) => app.settings(page),
                     Some(Cure::Web(what)) => settings_window::show(what),
                     None => {}
                 },

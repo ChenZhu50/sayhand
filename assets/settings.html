@@ -61,12 +61,12 @@ button.row:active>*{transform:scale(.985)}
 .new .tick path{animation:tick .34s .06s var(--out) backwards}
 @keyframes tick{from{stroke-dashoffset:20}}
 /* chosen is dark, so that nobody has to look twice */
-.seg{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:95px;height:44px;padding:3px;border-radius:13px;background:var(--soft)}
+.seg{--c:95px;position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:var(--c);height:44px;padding:3px;border-radius:13px;background:var(--soft)}
 .seg button{position:relative;z-index:1;text-align:center;border-radius:10px;font-size:15px;color:var(--sub);transition:color .2s,transform .12s}
 .seg button:hover{color:var(--ink)}
 .seg button:active{transform:scale(.94)}
 .seg button[aria-pressed=true]{color:#fff}
-.thumb{position:absolute;top:3px;left:3px;width:95px;height:38px;border-radius:10px;background:var(--btn);box-shadow:0 2px 6px rgba(20,24,34,.2);transition:transform .34s var(--spring)}
+.thumb{position:absolute;top:3px;left:3px;width:var(--c);height:38px;border-radius:10px;background:var(--btn);box-shadow:0 2px 6px rgba(20,24,34,.2);transition:transform .34s var(--spring)}
 .seg:active .thumb{height:36px;top:4px}
 .go{width:100%;min-height:52px;border-radius:14px;background:var(--btn);color:#fff;font-size:16px;text-align:center;transition:background .2s,transform .12s;flex:none}
 .go:hover{background:#3a3f4b}
@@ -96,6 +96,48 @@ input::-ms-reveal{display:none}
 /* how loud it is */
 .bars{display:flex;gap:3px;align-items:center;height:18px}
 .bars i{width:3px;height:100%;border-radius:2px;background:var(--ink);transform:scaleY(.18);opacity:.22;transition:transform .1s,opacity .1s}
+.seg.wide{grid-auto-columns:1fr;width:100%;margin-top:20px;flex:none}
+.seg.wide .thumb{width:calc((100% - 6px)/var(--n))}
+/* the two things there are to choose: whose hand and whose ear */
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:none}
+.card{position:relative;height:122px;padding:13px 16px 14px;border:1.5px solid transparent;border-radius:18px;background:var(--soft);display:flex;flex-direction:column;min-width:0;transition:background .25s,transform .14s}
+.card:hover{background:#eaecef}
+.card:active{transform:scale(.97)}
+.card .top{display:flex;justify-content:space-between;align-items:flex-start;font-size:14px;color:var(--sub);margin-bottom:auto}
+.card .top svg{color:var(--ink)}
+.card b,.card small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card b{font-weight:400;font-size:20px;line-height:1.35}
+.card small,.tiny{font-size:13px;color:var(--sub)}
+.card.miss{background:none;border:1.5px dashed #a9adb7}
+.card.miss:hover{background:#f6f7f8}
+.card.miss .top svg{color:#a9adb7}
+/* an account: what it is, whose it is, and beside it the way to another one */
+.who{display:flex;align-items:center;gap:12px;min-height:66px;border-bottom:1px solid var(--line);font-size:16px}
+.who>button:first-child{position:relative;flex:1;min-width:0;min-height:58px;display:flex;flex-direction:column;justify-content:center;line-height:1.45}
+.who>button:first-child::before{content:"";position:absolute;inset:0 -14px;border-radius:12px;background:var(--soft);opacity:0;transition:opacity .25s}
+.who>button:first-child:not(:disabled):hover::before{opacity:.6}
+.who>button:first-child:not(:disabled):active::before{opacity:1;transition:none}
+.who>button:first-child>*{position:relative;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.who .txt{padding:0 4px}
+.who .to{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--sub);pointer-events:none}
+.note1{margin:18px 0 0;font-size:14px;color:var(--sub);line-height:1.55}
+.form{margin-top:18px;display:grid;gap:10px;flex:none}
+.form .field{margin:0;padding-left:16px}
+.form label{width:66px;flex:none;color:var(--sub);font-size:14px}
+.form .field.off{box-shadow:0 0 0 1.5px var(--bad)}
+.got{display:flex;gap:9px;align-items:flex-start;margin:16px 0 0;font-size:15px;line-height:1.55;animation:up .32s var(--out)}
+.got span:first-child{flex:none;margin-top:3px}
+.got.no{color:var(--bad)}
+.why{margin:10px 0 0;font-size:15px;line-height:1.6;color:var(--sub);white-space:pre-line}
+.line1{margin:6px 0 0;text-align:center;font-size:14px;line-height:1.55;color:var(--sub);white-space:pre-line}
+.fine{display:flex;justify-content:center;align-items:center;gap:14px;min-height:44px;font-size:13px;color:var(--sub);flex:none}
+.fine .txt{font-size:13px;text-decoration:underline;text-decoration-color:#c5c8cf;text-underline-offset:4px}
+/* on the page about the hand the pointer is what one sees of the ball, on the one about the ear it is the ball */
+#ball i{transition:opacity .5s,transform .12s}
+#ball.hand .b{opacity:.38}
+#ball.ear .p{opacity:.13}
+#ball.ear .halo,#ball.wait .halo{animation:hum 2.6s ease-in-out infinite}
+@keyframes hum{0%,100%{opacity:.25;transform:scale(1.02)}50%{opacity:.95;transform:scale(1.26)}}
 /* the list of microphones lies above what comes below it */
 .pop{position:absolute;z-index:3;left:22px;right:22px;max-height:248px;overflow-y:auto;padding:6px;border-radius:16px;background:#fff;box-shadow:0 0 0 .5px rgba(24,28,38,.18),0 18px 46px rgba(24,28,38,.2);animation:pop .3s var(--spring);transform-origin:50% 0;scrollbar-width:thin;scrollbar-color:#d5d7dc transparent}
 .pop button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:0 14px;border-radius:11px;font-size:15px;transition:background .15s}
@@ -153,23 +195,27 @@ button.row:active kbd,.keys.new kbd{transform:translateY(2px);box-shadow:0 0 0 1
 <main id="page"></main>
 <script>
 "use strict";
-const NAMES = { deepseek: "DeepSeek", api: "OpenAI API" };
+const NAMES = { deepseek: "DeepSeek", api: "OpenAI", gpt: "GPT" };
 const WORDS = {
   zh: {
-    plan: "ChatGPT 订阅", switchPlan: "更换账号或工作区", next: "继续", skip: "跳过", start: "开始", back: "返回", done: "完成", cancel: "取消", later: "稍后",
-    connect: "连接", connecting: "正在连接…", connected: "已连接", connectTitle: "连接账号", getKey: "获取 API Key", paste: "粘贴", privacy: "隐私", browser: "在浏览器中继续", plango: "使用 ChatGPT 继续", planok: "已连接 ChatGPT 订阅", usage: "管理用量", swap: "更换 API Key", cut: "断开连接", out: "退出登录", balance: "余额",
-    model: "模型", speed: "速度", normal: "普通", quick: "快速", pointer: "鼠标速度", slow: "慢", fast: "快", language: "语言", prefs: "偏好", account: "账号", reset: "恢复默认", resetSure: "恢复默认设置？", restore: "恢复", restored: "已恢复", agent: "让 AI 帮你改", copied: "已复制",
-    mic: "麦克风", mics: "系统默认", nomic: "没有麦克风", quiet: "没有声音", way: "说话方式", key: "按住说话", open: "直接说话", hot: "快捷键", press: "按下想用的键", badkey: "这个键不能用", hears: "语音识别", off: "关闭",
-    tryKey: (k) => ["按住 ", k, " 说话"], tryOpen: "直接说话", add: "添加", drop: "删除", clearPrefs: "清空偏好", clearLog: "清空使用记录", sureP: "清空偏好？", sureL: "清空使用记录？", clear: "清空", cleared: "已清空",
+    plan: "ChatGPT 订阅", next: "继续", skip: "跳过", start: "开始", back: "返回", cancel: "取消",
+    connect: "连接", connecting: "正在连接…", connected: "已连接", getKey: "获取 API Key", paste: "粘贴", privacy: "隐私", browser: "在浏览器中继续", plango: "使用 ChatGPT 继续", usage: "管理用量", swap: "更换", cut: "断开连接", out: "退出登录",
+    work: "操作模型", hear: "听写模型", custom: "自定义", customApi: "自定义 API", unset: "未设置", noHear: "订阅不含听写", oneMore: "还差这一步", planOneMore: "ChatGPT 订阅已连接。\n订阅不含听写，还差这一步。", needKey: "ChatGPT 订阅不含听写，需要一个 API Key", shared: "和操作模型共用", typeOnly: "先不设置，用打字", tryType: "点小球打字",
+    signin: "登录", loginBad: "登录失败", again: "重试", other: "换个账号", team: "团队账号可能被管理员限制", url: "地址", modelName: "模型名", test: "测试", testing: "正在测试…", use: "使用",
+    speed: "速度", normal: "普通", quick: "快速", pointer: "鼠标速度", slow: "慢", fast: "快", language: "语言", prefs: "偏好", reset: "恢复默认", resetSure: "恢复默认设置？", restore: "恢复", restored: "已恢复", agent: "让 AI 帮你改", copied: "已复制",
+    mic: "麦克风", mics: "系统默认", nomic: "没有麦克风", quiet: "没有声音", way: "说话方式", key: "按住说话", open: "直接说话", hot: "快捷键", press: "按下想用的键", badkey: "这个键不能用",
+    tryKey: (k) => ["按住 ", k, " 说话"], tryOpen: "直接说话", add: "添加", drop: "删除", clearPrefs: "清空偏好", clearLog: "清空使用记录", sureP: "清空偏好？", sureL: "清空使用记录？", clear: "清空",
     // what can be added with one press: on the button, and as it is written down; … is for the user to fill in
     ideas: [["干活更积极", "干活更积极"], ["少说话", "少说话"], ["多等我确认", "多等我确认，动手前先问我"], ["主要教我怎么做", "主要教我怎么做，不要替我操作"], ["默认用…浏览器", "默认用 … 浏览器"]],
   },
   en: {
-    plan: "ChatGPT plan", switchPlan: "Switch account or workspace", next: "Continue", skip: "Skip", start: "Start", back: "Back", done: "Done", cancel: "Cancel", later: "Later",
-    connect: "Connect", connecting: "Connecting…", connected: "Connected", connectTitle: "Connect an account", getKey: "Get an API key", paste: "Paste", privacy: "Privacy", browser: "Continue in your browser", plango: "Continue with ChatGPT", planok: "ChatGPT plan connected", usage: "Manage usage", swap: "Change API key", cut: "Disconnect", out: "Sign out", balance: "Balance",
-    model: "Model", speed: "Speed", normal: "Normal", quick: "Fast", pointer: "Pointer speed", slow: "Slow", fast: "Fast", language: "Language", prefs: "Preferences", account: "Account", reset: "Restore defaults", resetSure: "Restore defaults?", restore: "Restore", restored: "Restored", agent: "Let your AI change it", copied: "Copied",
-    mic: "Microphone", mics: "System default", nomic: "No microphone", quiet: "No sound", way: "How to talk", key: "Hold to talk", open: "Just talk", hot: "Shortcut", press: "Press a key", badkey: "This key can’t be used", hears: "Speech recognition", off: "Off",
-    tryKey: (k) => ["Hold ", k, " and talk"], tryOpen: "Just talk", add: "Add", drop: "Delete", clearPrefs: "Clear preferences", clearLog: "Clear history", sureP: "Clear preferences?", sureL: "Clear history?", clear: "Clear", cleared: "Cleared",
+    plan: "ChatGPT plan", next: "Continue", skip: "Skip", start: "Start", back: "Back", cancel: "Cancel",
+    connect: "Connect", connecting: "Connecting…", connected: "Connected", getKey: "Get an API key", paste: "Paste", privacy: "Privacy", browser: "Continue in your browser", plango: "Continue with ChatGPT", usage: "Manage usage", swap: "Change", cut: "Disconnect", out: "Sign out",
+    work: "Action model", hear: "Speech model", custom: "Custom", customApi: "Custom API", unset: "Not set", noHear: "Not part of the plan", oneMore: "One more step", planOneMore: "ChatGPT plan connected.\nIt doesn’t include speech: one more step.", needKey: "The ChatGPT plan doesn’t include speech. It needs an API key", shared: "Same key as the action model", typeOnly: "Not now, I’ll type", tryType: "Click the ball and type",
+    signin: "Sign in", loginBad: "Sign-in failed", again: "Try again", other: "Use another account", team: "Team accounts may be restricted by their admin", url: "Address", modelName: "Model", test: "Test", testing: "Testing…", use: "Use it",
+    speed: "Speed", normal: "Normal", quick: "Fast", pointer: "Pointer speed", slow: "Slow", fast: "Fast", language: "Language", prefs: "Preferences", reset: "Restore defaults", resetSure: "Restore defaults?", restore: "Restore", restored: "Restored", agent: "Let your AI change it", copied: "Copied",
+    mic: "Microphone", mics: "System default", nomic: "No microphone", quiet: "No sound", way: "How to talk", key: "Hold to talk", open: "Just talk", hot: "Shortcut", press: "Press a key", badkey: "This key can’t be used",
+    tryKey: (k) => ["Hold ", k, " and talk"], tryOpen: "Just talk", add: "Add", drop: "Delete", clearPrefs: "Clear preferences", clearLog: "Clear history", sureP: "Clear preferences?", sureL: "Clear history?", clear: "Clear",
     ideas: [["Take more initiative", "Take more initiative"], ["Talk less", "Talk less"], ["Ask me first", "Ask me before you do anything"], ["Teach me", "Teach me how, do not do it for me"], ["Browser: …", "Use … as my browser"]],
   },
 };
@@ -179,7 +225,11 @@ const ICON = {
   more: line("M7 3.5 12.5 9 7 14.5", "#646771", 16),
   on: line("M3.5 9.5 7.5 13.5 14.5 5", "#22252d", 18, 'class="tick" stroke-width="2"'),
   drop: line("M5 5l8 8M13 5l-8 8", "currentColor", 16),
+  good: line("M3.5 9.5 7.5 13.5 14.5 5", "currentColor", 18, 'class="tick"'),
+  bad: line("M5 5l8 8M13 5l-8 8", "currentColor"),
   down: line("M4 7l5 5 5-5", "#646771", 16),
+  work: '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M5 4.2 17.6 9.6 12 11.8 9.6 17.4Z"/></svg>',
+  hear: '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 9.5v3M7 6.5v9M11 3.5v15M15 7v8M19 9.5v3"/></svg>',
 };
 const TILE = {
   key: '<svg aria-hidden="true" width="64" height="46" viewBox="0 0 64 46" fill="none" stroke="currentColor" stroke-width="1.6"><g class="wave held" fill="currentColor" stroke="none"><rect x="21" y="2" width="3" height="12" rx="1.5"/><rect x="27" y="0" width="3" height="16" rx="1.5" style="animation-delay:.08s"/><rect x="33" y="2" width="3" height="12" rx="1.5" style="animation-delay:.16s"/><rect x="39" y="4" width="3" height="8" rx="1.5" style="animation-delay:.24s"/></g><path d="M16 32v7a5 5 0 0 0 5 5h22a5 5 0 0 0 5-5v-7" opacity=".45"/><rect class="cap" x="16" y="21" width="32" height="18" rx="5"/></svg>',
@@ -189,15 +239,29 @@ const TILE = {
 const host = window.chrome && window.chrome.webview;
 const tell = (what, more) => host && host.postMessage({ do: what, ...more });
 
-// What the program says. lang: zh, en. rows: the switches on the first page, [{ id, name, value, options: [[value, name], …] }], name and options are keys of WORDS or shown as they are.
-// page: the one to begin with, if there is one. talk: { mode: key | open, needs: the account without which it cannot be open, key: "f8", name: "F8", mic: "", mics: ["…"], looking: the microphones are still being looked for }. prefs: { lines: ["…"], most, log }: most is how long all of it may be; log: there is something to clear.
+// What the program says. lang: zh, en. work, hear: whose account does the work (plan, api, deepseek, custom) and whose writes down what is said (api, deepseek, custom); "" none.
+// acc: the accounts there are: plan: { mail }, api, deepseek: { tail }, custom, ear: { model, host, url, key: there is one }; null: not connected. ear is the user's own service for speech.
+// rows: the switches, [{ id, name, value, options: [[value, name], …] }], name and options are keys of WORDS or shown as they are; speed only matters with GPT.
+// page: the one to begin with, if there is one. talk: { mode: key | open, key: "f8", name: "F8", mic: "", mics: ["…"], looking: the microphones are still being looked for }. prefs: { lines: ["…"], most, log }: most is how long all of it may be; log: there is something to clear.
 let state = null;
-// Where the user is. page: hello, first, mic, talk, ready, home, account, key, login, linked, voice, prefs. from: where "back" leads. who: the account being connected. pick: the list of microphones is open.
-let view = { page: "", from: "first", who: "deepseek", look: "", pick: false, setup: false, busy: false, wrong: "", sure: "", said: "", grab: false, grabbed: "" };
-let balance = "", heard = 0, fresh = "", hearing = false;
+// Where the user is. page: hello, first, hearing, mic, talk, ready, home, model, key, custom, login, prefs. from: where "back" leads. side: work or hear, what is being chosen. tab: whose settings are open there.
+// edit: another key is being typed although there is one. form, test: the user's own service, as typed and what came of trying it. pick: the list of microphones is open.
+let view = { page: "", from: "first", who: "deepseek", side: "work", tab: "gpt", edit: false, form: {}, test: null, pick: false, setup: false, busy: false, wrong: "", sure: "", said: "", grab: false, grabbed: "" };
+let heard = 0, fresh = "", hearing = false;
 
 const w = (k) => WORDS[state.lang][k] ?? k;
-const name = (who) => (who === "plan" ? w("plan") : NAMES[who]);
+const name = (who) => NAMES[who] ?? w(who);
+
+// --- the two things there are to choose ---
+
+const TABS = { work: ["gpt", "deepseek", "custom"], hear: ["api", "deepseek", "custom"] };
+// the account behind one of them, by its name in state.acc
+const acc = (side, who) => state.acc[who === "custom" && side === "hear" ? "ear" : who];
+// whose account would be used with this tab; "": it has to be connected first
+const owner = (side, tab) => (tab !== "gpt" ? (acc(side, tab) ? tab : "") : ["plan", "api"].includes(state.work) ? state.work : state.acc.plan ? "plan" : state.acc.api ? "api" : "");
+const tabOf = (side) => (side === "work" && ["plan", "api"].includes(state.work) ? "gpt" : state[side] || TABS[side].find((t) => owner(side, t)) || TABS[side][side === "hear" ? 1 : 0]);
+const big = (side) => { const u = state[side]; return !u ? w("unset") : u === "custom" ? acc(side, u).model : side === "work" && u !== "deepseek" ? "GPT" : NAMES[u]; };
+const small = (side) => { const u = state[side]; return !u ? (side === "hear" && state.work === "plan" ? w("noHear") : "") : u === "plan" ? w("plan") : u === "custom" ? acc(side, u).host : "API Key"; };
 
 // --- building ---
 
@@ -217,22 +281,27 @@ const text = (words, onclick, more) => el("button", { class: "txt", onclick, ...
 const go = (words, onclick, more) => el("button", { class: "go", onclick, ...more }, words);
 const kbd = (k) => k.split("+").map((x) => el("kbd", {}, x));
 
-function seg(row) {
-  const at = Math.max(0, row.options.findIndex(([v]) => v === row.value));
+function seg(row, look = "") {
+  const at = row.options.findIndex(([v]) => v === row.value); // -1: nothing is chosen yet
   const press = (value) => {
     if (value === row.value) return;
+    if (row.press) return row.press(value);
     row.value = value;
     draw();
     choose(row.id, value, row.options.find(([v]) => v === value)[1]);
   };
-  return el("div", { class: "seg", role: "group", "aria-label": w(row.name) },
-    el("span", { class: "thumb", "aria-hidden": "true", id: "thumb-" + row.id, style: `transform:translateX(${at * 95}px)` }),
-    row.options.map(([value, name]) => el("button", { "aria-pressed": String(value === row.value), id: `${row.id}-${value}`, onclick: () => press(value) }, w(name))));
+  return el("div", { class: "seg " + look, role: "group", "aria-label": w(row.name), style: "--n:" + row.options.length },
+    el("span", { class: "thumb", "aria-hidden": "true", id: "thumb-" + row.id, style: `transform:translateX(${Math.max(0, at) * 100}%)` + (at < 0 ? ";opacity:0" : "") }),
+    row.options.map(([value, name]) => el("button", { "aria-pressed": String(value === row.value), id: `${row.id}-${value}`, onclick: () => press(value) }, name in NAMES ? NAMES[name] : w(name))));
 }
 
 const chosen = (id) => (fresh === id ? " new" : "");
-const accountRow = (who, on, connected, pick) =>
-  el("button", { class: "row" + chosen(who), id: "a-" + who, "aria-pressed": String(on), onclick: pick }, el("span", { class: "fill" }, who === "deepseek" && view.page === "account" ? "API Key" : name(who)), on ? icon("on") : !connected && el("span", { style: "color:var(--sub);font-size:14px" }, w("connect")));
+// One account: a press uses it, or connects it if it is not there yet. Beside it stands the way to another one.
+function account(side, who, title, line, connect, swap) {
+  const there = !!acc(side, who), on = state[side] === who;
+  return el("div", { class: "who" + chosen(who) }, el("button", { id: "a-" + who, "aria-pressed": String(on), disabled: on, onclick: () => (there ? choose(side, who, "", who) : connect()) }, el("span", {}, title), there && line && el("span", { class: "tiny" }, line)),
+    there ? text(w("swap"), swap, { id: "swap-" + who, "aria-label": w("swap") + " " + title }) : el("span", { class: "to" }, w(who === "plan" ? "signin" : "connect"), icon("more")), on && icon("on"));
+}
 const bars = () => el("span", { class: "bars", "aria-hidden": "true" }, Array.from({ length: 9 }, () => el("i")));
 
 function mics() {
@@ -263,40 +332,131 @@ const choice = (r) => el("div", { class: "row" }, el("span", { class: "fill", st
 const ways = () => ({ id: "mode", name: "way", value: state.talk.mode, options: [["key", "key"], ["open", "open"]] });
 
 const next = (words, page, more) => go(words, () => (page ? move({ page }) : finish()), { id: "next", ...more });
-const dots = (n) => el("div", { class: "dots", "aria-hidden": "true" }, [0, 1, 2, 3].map((i) => el("i", { class: i === n && "on" })));
+const dots = (n) => el("div", { class: "dots", "aria-hidden": "true" }, [0, 1, 2, 3, 4].map((i) => el("i", { class: i === n && "on" })));
 const space = (h) => el("div", { style: `height:${h}px;flex:none` });
+
+// --- connecting ---
+
+const privacy = () => text(w("privacy"), () => tell("open", { what: "privacy" }), { style: "margin-top:auto;align-self:center" });
+
+// One key is all there is to give. note: why it is needed.
+function keyForm(who, note) {
+  const field = el("input", { id: "key", type: "password", "aria-label": "API Key", placeholder: "API Key", autocomplete: "off", spellcheck: "false", value: view.key || "", disabled: view.busy });
+  const ready = () => field.value.trim() !== "" && !view.busy && !view.wrong;
+  const send = () => {
+    if (!ready()) return;
+    view.key = field.value.trim();
+    tell("connect", { who, key: view.key, side: view.side });
+    move({ busy: true });
+  };
+  const button = go(w(view.busy ? "connecting" : "connect"), send, { id: "connect" });
+  button.disabled = !ready();
+  field.addEventListener("input", () => {
+    view.key = field.value;
+    if (view.wrong) {
+      view.wrong = "";
+      document.getElementById("wrong")?.replaceWith(where());
+    }
+    button.disabled = !ready();
+  });
+  field.addEventListener("keydown", (e) => e.key === "Enter" && send());
+  const where = () => text(w("getKey"), () => tell("open", { what: "key-" + who }), { style: "margin-top:2px;align-self:flex-start" });
+  return [
+    note && el("p", { class: "note1" }, note),
+    el("div", { class: "field", style: note ? "margin-top:14px" : "" }, field, el("button", { class: "txt", onclick: () => tell("paste"), disabled: view.busy }, w("paste"))),
+    view.wrong ? el("p", { class: "bad", id: "wrong", role: "alert" }, view.wrong) : where(),
+    privacy(),
+    el("div", { style: "margin-top:6px" }, button),
+  ];
+}
+
+const at = (url) => { try { return new URL(url.trim()).origin; } catch { return ""; } };
+// The user's own service: three lines, and one button that tries it first and uses it then.
+function service() {
+  const f = view.form, t = view.test, run = t === "run", full = () => ["url", "model"].every((k) => (f[k] || "").trim());
+  // the key that is there already stays as long as the address leads to the same place; and some services want none
+  const old = view.edit && acc(view.side, "custom"), kept = () => (old?.key && at(f.url) === at(old.url) ? "········" : "");
+  const act = () => {
+    if (!full() || view.test === "run") return;
+    const what = { side: view.side, url: f.url.trim(), key: (f.key || "").trim(), model: f.model.trim() };
+    if (view.test?.ok) return tell("use", what);
+    tell("test", what);
+    move({ test: "run" });
+  };
+  const button = go(w(run ? "testing" : t?.ok ? "use" : "test"), act, { id: "try" });
+  button.disabled = run || !full();
+  const line = (k, label, more) => {
+    const input = el("input", { id: "c-" + k, autocomplete: "off", spellcheck: "false", value: f[k] || "", disabled: run, ...more });
+    input.addEventListener("input", () => {
+      f[k] = input.value;
+      // whatever came of the last try is not about this any more
+      if (view.test) {
+        view.test = null;
+        document.getElementById("got")?.remove();
+        document.querySelectorAll(".field.off").forEach((e) => e.classList.remove("off"));
+        button.textContent = w("test");
+      }
+      if (k === "url") document.getElementById("c-key").placeholder = kept();
+      button.disabled = !full();
+    });
+    input.addEventListener("keydown", (e) => e.key === "Enter" && act());
+    return el("div", { class: "field" + (t?.bad === k ? " off" : "") }, el("label", { for: "c-" + k }, label), input);
+  };
+  return [
+    el("div", { class: "form" }, line("url", w("url"), { placeholder: "https://" }), line("key", "API Key", { type: "password", placeholder: kept() }), line("model", w("modelName"))),
+    t && !run && el("p", { class: "got" + (t.ok ? "" : " no"), id: "got", role: "status" }, icon(t.ok ? "good" : "bad"), el("span", {}, t.text)),
+    privacy(),
+    el("div", { style: "margin-top:6px" }, button),
+  ];
+}
 
 // --- the pages ---
 
-const gpt = () => state.use === "gpt";
-const any = () => state.acc.deepseek || state.acc.plan || state.acc.api;
-const ask = (who, from) => move({ page: who === "plan" ? "login" : "key", who, from });
+const any = () => !!state.work;
+const open = (side, more) => move({ page: "model", side, tab: tabOf(side), from: "home", ...more });
+// The browser opens at once. fresh: with another account than the last time.
+const login = (fresh, from) => {
+  tell("login", { fresh });
+  move({ page: "login", from: from || view.from, busy: true, wrong: "", switching: fresh });
+};
+const link = (side, who, from) => (who === "plan" ? login(false, from) : move({ page: who === "custom" ? "custom" : "key", side, who, from }));
 const langs = () => ({ id: "lang", name: "language", value: state.lang, options: [["zh", "中文"], ["en", "English"]] });
 
 // Where the ball is on each page: how large, how far down its middle. 0: not there.
-const BALL = { hello: [264, 226], first: [128, 112], mic: [172, 142], talk: [104, 100], ready: [264, 226], home: [108, 78] };
+const BALL = { hello: [264, 226], first: [128, 112], hearing: [128, 112], login: [172, 200], mic: [172, 142], talk: [104, 100], ready: [264, 226], home: [108, 78] };
 
 const PAGES = {
   hello: () => [
     space(330),
     el("h1", { class: "center" }, "SayHand"),
     el("div", { style: "display:grid;place-items:center;margin-top:26px" }, seg(langs())),
-    el("div", { class: "end" }, next(w("next"), any() ? "mic" : "first")),
+    el("div", { class: "end" }, next(w("next"), !any() ? "first" : state.hear ? "mic" : "hearing")),
   ],
 
+  // whose hand
   first: () => [
-    space(140),
-    el("h1", { class: "center" }, w("connectTitle")),
-    el("div", { class: "rows", style: "margin-top:24px" }, ["deepseek", "plan", "api"].map((who) => el("button", { class: "row", id: "f-" + who, onclick: () => ask(who, "first") }, el("span", { class: "fill" }, name(who)), icon("more")))),
-    el("div", { class: "end" }, dots(0)),
+    space(136),
+    el("h1", { class: "center" }, w("work")),
+    el("div", { style: "margin-top:22px" }, go(w("plango"), () => login(false, "first"), { id: "f-plan" })),
+    el("div", { class: "fine" }, w("team")),
+    el("div", { class: "rows" }, ["api", "deepseek", "custom"].map((who) => el("button", { class: "row", id: "f-" + who, onclick: () => link("work", who, "first") }, el("span", { class: "fill" }, who === "custom" ? w("customApi") : NAMES[who] + " API"), icon("more")))),
+    el("div", { class: "end" }, text(w("privacy"), () => tell("open", { what: "privacy" }), { style: "display:block;margin:0 auto -6px" }), dots(0)),
   ],
 
+  // whose ear, if the hand does not bring one along
+  hearing: () => [
+    space(136),
+    el("h1", { class: "center" }, w("hear")),
+    el("p", { class: "line1", role: "status" }, w(state.work === "plan" ? "planOneMore" : "oneMore")),
+    el("div", { class: "rows", style: "margin-top:22px" }, TABS.hear.map((who) => el("button", { class: "row", id: "h-" + who, onclick: () => link("hear", who, "hearing") }, el("span", { class: "fill" }, who === "custom" ? w("customApi") : NAMES[who] + " API"), icon("more")))),
+    el("div", { class: "end" }, text(w("typeOnly"), () => move({ page: view.setup ? "ready" : "home" }), { id: "type-only", style: "display:block;margin:0 auto -6px" }), view.setup && dots(1)),
+  ],
   mic: () => [
     space(196),
     el("h1", { class: "center" }, w("mic")),
     el("div", { class: "said", id: "quiet" }),
     mics(),
-    el("div", { class: "end" }, space(14), next(w("next"), "talk"), dots(1)),
+    el("div", { class: "end" }, space(14), next(w("next"), "talk"), dots(2)),
   ],
 
   talk: () => [
@@ -304,27 +464,30 @@ const PAGES = {
     el("h1", { class: "center", style: "margin-bottom:22px" }, w("way")),
     tiles(),
     el("div", { class: "rows", style: "margin-top:14px;border-top-color:transparent" }, hotkey()),
-    el("div", { class: "end" }, next(w("next"), "ready"), dots(2)),
+    el("div", { class: "end" }, next(w("next"), "ready"), dots(3)),
   ],
 
   ready: () => [
     space(330),
-    el("h1", { class: "center", style: "display:flex;justify-content:center;align-items:center;gap:10px;font-size:24px" }, state.talk.mode === "key" ? w("tryKey")(el("span", { class: "keys" }, kbd(state.talk.name))) : w("tryOpen")),
-    el("div", { class: "end" }, next(w("start")), dots(3)),
+    el("h1", { class: "center", style: "display:flex;justify-content:center;align-items:center;gap:10px;font-size:24px" }, !state.hear ? w("tryType") : state.talk.mode === "key" ? w("tryKey")(el("span", { class: "keys" }, kbd(state.talk.name))) : w("tryOpen")),
+    el("div", { class: "end" }, next(w("start")), dots(4)),
   ],
 
-  home: () => [
-    space(90),
-    el("div", { class: "said", role: "status" }, view.said && el("span", {}, view.said)),
-    el("div", { class: "rows close", style: "margin-top:4px" },
-      state.rows.filter((r) => r.id !== "pointer").map(choice), choice(ways()), hotkey(), micRow(), state.rows.filter((r) => r.id === "pointer").map(choice),
-      state.prefs && el("button", { class: "row", id: "prefs", onclick: () => move({ page: "prefs" }) }, el("span", {}, w("prefs")), el("span", { class: "note" }, state.prefs.lines.length || ""), icon("more")),
-      el("button", { class: "row", id: "account", onclick: () => move({ page: "account", look: state.use }) }, el("span", {}, w("account")), el("span", { class: "note" }, gpt() ? (state.acc[state.gpt] ? name(state.gpt) : w("connect")) : state.acc.deepseek ? w("connected") : w("connect")), icon("more")),
-      el("div", { class: "row" }, el("span", { class: "fill", style: "flex:1" }, w("language")), seg(langs()))),
-    el("div", { class: "foot" }, sure("reset", "resetSure", "restore", () => { tell("reset"); say(w("restored")); }) || [text(w("reset"), () => move({ sure: "reset" }), { id: "reset" }), el("span", { style: "flex:1" }), text(w("agent"), () => { tell("agent"); say(w("copied")); }, { id: "agent" })]),
-    micList(),
-  ],
-
+  home: () => {
+    const deaf = !state.hear, speaks = (row) => { if (deaf) { row.classList.add("dim"); row.inert = true; } return row; };
+    return [
+      space(90),
+      el("div", { class: "said", role: "status" }, view.said && el("span", {}, view.said)),
+      el("div", { class: "cards", style: "margin:2px 0 14px" }, ["work", "hear"].map((side) =>
+        el("button", { class: "card" + (state[side] ? "" : " miss"), id: side, onclick: () => open(side) }, el("span", { class: "top" }, w(side), icon(side)), el("b", {}, big(side)), el("small", {}, small(side) || "\u00a0")))),
+      el("div", { class: "rows close" },
+        speaks(choice(ways())), speaks(hotkey()), speaks(micRow()), state.rows.filter((r) => r.id === "pointer").map(choice),
+        state.prefs && el("button", { class: "row", id: "prefs", onclick: () => move({ page: "prefs" }) }, el("span", {}, w("prefs")), el("span", { class: "note" }, state.prefs.lines.length || ""), icon("more")),
+        el("div", { class: "row" }, el("span", { class: "fill", style: "flex:1" }, w("language")), seg(langs()))),
+      el("div", { class: "foot" }, sure("reset", "resetSure", "restore", () => { tell("reset"); say(w("restored")); }) || [text(w("reset"), () => move({ sure: "reset" }), { id: "reset" }), el("span", { style: "flex:1" }), text(w("agent"), () => { tell("agent"); say(w("copied")); }, { id: "agent" })]),
+      micList(),
+    ];
+  },
   prefs: () => {
     // the program sends all of it anew after each change, and while somebody types nothing is drawn: so always the newest lines are changed
     const p = state.prefs, now = () => state.prefs.lines, send = () => tell("prefs", { text: now().join("\n") });
@@ -382,86 +545,51 @@ const PAGES = {
     ];
   },
 
-  account: () => {
-    const mine = view.look === "gpt", plan = mine && state.gpt === "plan", there = mine ? state.acc[state.gpt] : state.acc.deepseek, who = mine ? state.gpt : "deepseek";
+  // the hand or the ear: who it is on top, and below it everything that belongs to this one, and nothing else
+  model: () => {
+    const { side, tab } = view, who = owner(side, tab), typing = tab !== "gpt" && (!who || view.edit);
+    const change = () => move({ edit: true, key: "", form: tab === "custom" ? { ...acc(side, "custom"), key: "" } : {}, test: null });
     return [
-      el("h1", {}, mine ? "GPT" : "DeepSeek"),
-      el("div", { class: "rows", style: "margin-top:20px" },
-        mine
-          ? ["plan", "api"].map((x) => accountRow(x, state.gpt === x && state.acc[x], state.acc[x], () => (state.acc[x] ? state.gpt !== x && choose("gpt", x, "", x) : ask(x, "account"))))
-          : accountRow("deepseek", state.acc.deepseek, state.acc.deepseek, () => state.acc.deepseek || ask("deepseek", "account")),
-        plan && there && el("button", { class: "row", id: "switch-plan", onclick: () => ask("plan", "account") }, el("span", { class: "fill" }, w("switchPlan")), icon("more")),
-        plan && there && el("button", { class: "row", id: "voice", onclick: () => move({ page: "voice" }) }, el("span", {}, w("hears")), el("span", { class: "note" }, state.voice ? name(state.voice) : w("off")), icon("more")),
-        !mine && there && balance && el("div", { class: "row" }, el("span", { class: "fill" }, w("balance")), el("span", { class: "note" }, balance))),
-      there && el("div", { class: "low" },
-        plan ? text(w("usage"), () => tell("open", { what: "usage" })) : text(w("swap"), () => ask(who, "account")),
-        text(w(plan ? "out" : "cut"), () => tell("cut", { who }), { id: "cut" })),
+      el("h1", {}, w(side)),
+      seg({ id: "tab", name: side, value: tab, options: TABS[side].map((x) => [x, x]), press: (tab) => {
+        const who = owner(side, tab);
+        move({ tab, edit: false, key: "", wrong: "", form: {}, test: null });
+        if (who && who !== state[side]) choose(side, who, "", who);
+      } }, "wide"),
+      tab === "gpt" && el("div", { class: "rows", style: "margin-top:14px;border-top-color:transparent" },
+        account("work", "plan", w("plan"), state.acc.plan?.mail, () => login(false, "model"), () => login(true, "model")),
+        account("work", "api", "API Key", state.acc.api && "···· " + state.acc.api.tail, () => link("work", "api", "model"), () => link("work", "api", "model")),
+        state.rows.filter((r) => r.id === "speed").map(choice)),
+      typing && (tab === "custom" ? service() : keyForm(tab, side === "hear" && state.work === "plan" && !state.hear && w("needKey"))),
+      tab !== "gpt" && !typing && el("div", { class: "rows", style: "margin-top:14px;border-top-color:transparent" },
+        tab === "custom" ? account(side, "custom", acc(side, tab).model, acc(side, tab).host, change, change) : account(side, tab, "API Key", "···· " + acc(side, tab).tail + (side === "hear" && state.work === tab ? "  ·  " + w("shared") : ""), change, change)),
+      who && !typing && el("div", { class: "low" }, who === "plan" ? text(w("usage"), () => tell("open", { what: "usage" })) : el("span"), text(w(who === "plan" ? "out" : "cut"), () => tell("cut", { who, side }), { id: "cut" })),
     ];
   },
 
-  key: () => {
-    const field = el("input", { id: "key", type: "password", "aria-label": "API Key", placeholder: "API Key", autocomplete: "off", spellcheck: "false", value: view.key || "", disabled: view.busy });
-    const ready = () => field.value.trim() !== "" && !view.busy && !view.wrong;
-    const send = () => {
-      if (!ready()) return;
-      view.key = field.value.trim();
-      tell("connect", { who: view.who, key: view.key, as: view.as || (view.from === "voice" ? "voice" : "") });
-      move({ busy: true });
-    };
-    const button = go(w(view.busy ? "connecting" : "connect"), send, { id: "connect" });
-    button.disabled = !ready();
-    field.addEventListener("input", () => {
-      view.key = field.value;
-      if (view.wrong) {
-        view.wrong = "";
-        document.getElementById("wrong")?.replaceWith(where());
-      }
-      button.disabled = !ready();
-    });
-    field.addEventListener("keydown", (e) => e.key === "Enter" && send());
-    const where = () => text(w("getKey"), () => tell("open", { what: "key-" + view.who }), { style: "margin-top:2px;align-self:flex-start" });
-    return [
-      el("h1", {}, name(view.who)),
-      el("div", { class: "field" }, field, el("button", { class: "txt", onclick: () => tell("paste"), disabled: view.busy }, w("paste"))),
-      view.wrong ? el("p", { class: "bad", id: "wrong", role: "alert" }, view.wrong) : where(),
-      text(w("privacy"), () => tell("open", { what: "privacy" }), { style: "margin-top:auto;align-self:center" }),
-      el("div", { style: "margin-top:6px" }, button),
-    ];
-  },
+  key: () => [el("h1", {}, NAMES[view.who] + " API"), keyForm(view.who)],
 
+  custom: () => [el("h1", {}, w("customApi")), service()],
+
+  // the browser is open, or it has come back without an account
   login: () => {
-    const login = (fresh) => {
-      tell("login", { fresh });
-      move({ busy: true, switching: fresh, wrong: "" });
-    };
+    const other = view.wrong && view.cure === "other";
     return [
-      el("div", { class: "mid" }, el("h1", {}, w("plan")),
-        view.busy ? el("p", { style: "margin:0;line-height:44px;font-size:14px;color:var(--sub)" }, w("browser")) : view.wrong ? el("p", { class: "bad", role: "alert", style: "margin:0;line-height:44px" }, view.wrong) : text(w("privacy"), () => tell("open", { what: "privacy" }))),
-      state.registered && !state.acc.plan && !(view.busy && view.switching) && text(w("switchPlan"), () => login(true), { id: "switch-plan", style: "align-self:center" }),
-      view.busy ? go(w("cancel"), () => { tell("cancel"); move({ busy: false }); }, { class: "go plain" }) : go(w(state.acc.plan ? "switchPlan" : "plango"), () => login(state.acc.plan)),
+      space(236),
+      el("h1", { class: "center" }, w(view.wrong ? "loginBad" : "plan")),
+      el("p", { class: "why", role: view.wrong ? "alert" : "status", style: "text-align:center;margin:10px auto 0" }, view.wrong || w("browser")),
+      el("div", { class: "end" },
+        el("div", { class: "fine" }, !view.wrong && el("span", {}, w("team")), !other && text(w("other"), () => login(true), { id: "other" }), other && text(w("again"), () => login(false), { id: "again" })),
+        view.wrong ? go(w(other ? "other" : "again"), () => login(other || view.switching), { id: "next" }) : go(w("cancel"), () => move({ page: view.from }), { class: "go plain", id: "cancel" })),
     ];
   },
-
-  linked: () => [
-    el("div", { class: "mid" }, el("h1", {}, w("planok")), text(w("usage"), () => tell("open", { what: "usage" }))),
-    go(w("done"), () => (state.voice ? leave() : move({ page: "voice" }))),
-  ],
-
-  voice: () => [
-    el("h1", {}, w("hears")),
-    el("div", { class: "rows", style: "margin-top:20px" }, ["deepseek", "api"].map((who) => accountRow(who, state.voice === who, state.acc[who], () => (state.acc[who] ? (choose("voice", who, "", who), view.setup && leave()) : ask(who, "voice"))))),
-    view.setup && text(w("later"), leave, { class: "txt end", style: "align-self:center" }),
-  ],
 };
 
-const BACK = { first: () => "hello", mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => "talk", account: () => "home", prefs: () => "home", voice: () => (view.setup ? "" : "account"), key: () => view.from, login: () => view.from };
+const BACK = { first: () => "hello", hearing: () => (view.setup ? "hello" : "home"), mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => (state.hear ? "talk" : "hearing"), model: () => "home", prefs: () => "home", key: () => view.from, custom: () => view.from, login: () => view.from };
 const SKIP = { first: "mic", mic: "talk", talk: "ready" };
 
-// An account is there and everything about it has been asked.
-const leave = () => move({ page: view.setup ? "mic" : "home" });
 // The first start is over: the ball goes to its place at the top of the screen, and the program takes over from there.
 const finish = () => tell("finish");
-
 function sure(id, question, yes, act) {
   return view.sure === id && [el("span", { style: "flex:1;font-size:14px" }, w(question)), text(w("cancel"), () => move({ sure: "" }), { id: "no" }), text(w(yes), () => { act(); move({ sure: "" }); }, { class: "txt sure", id: "yes" })];
 }
@@ -479,27 +607,14 @@ function say(words) {
 }
 
 function choose(id, value, words, mark) {
-  // an account that is missing is connected first; the program is told once it is there
-  if (id === "use") {
-    const who = value === "deepseek" ? "deepseek" : state.acc[state.gpt] ? state.gpt : state.acc.plan ? "plan" : state.acc.api ? "api" : "";
-    if (value === "deepseek" && !state.acc.deepseek) return ask("deepseek", "home");
-    if (value === "gpt" && !who) return move({ page: "account", look: "gpt" });
-    if (value === "gpt" && who !== state.gpt) tell("set", { id: "gpt", value: who });
-  }
-  // so does whoever listens all the time
-  if (id === "mode" && value === "open" && state.talk.needs) {
-    state.talk.mode = "key";
-    return move({ page: "key", who: state.talk.needs, from: view.setup ? "talk" : "home", as: "open" });
-  }
   if (id === "lang") state.lang = value;
-  if (id === "gpt" || id === "voice") state[id] = value;
+  if (id === "work" || id === "hear") state[id] = value;
   say(id === "lang" ? (value === "zh" ? "中文" : "English") : words ? w(words) : "");
   fresh = mark || "";
   draw();
   fresh = "";
   tell("set", { id, value });
 }
-
 // The next key that is pressed is the one to hold.
 function grab() {
   view.wrong = "";
@@ -511,14 +626,13 @@ function grab() {
 function move(to) {
   if (view.grab) tell("grab", { on: false });
   const from = view.page;
-  if (from === "login" && view.busy && to.page && to.page !== "login" && to.page !== "linked") tell("cancel");
-  if (to.page && to.page !== from) view = { ...view, busy: false, wrong: "", sure: "", said: "", key: "", as: "" };
-  view.grab = false;
-  if (to.page && to.page !== from) view.pick = false;
   const other = to.page && to.page !== from;
+  if (!to.linked && ((from === "login" && view.busy && other) || (view.test === "run" && (other || to.test === null)))) tell("cancel");
+  if (other) view = { ...view, busy: false, wrong: "", sure: "", said: "", key: "", edit: false, form: {}, test: null, linked: false };
+  view.grab = false;
+  if (other) view.pick = false;
   if (other) document.getElementById("page").classList.toggle("back", BACK[from]?.() === to.page);
   view = { ...view, ...to };
-  if (other && view.page === "account" && view.look === "deepseek" && state.acc.deepseek) tell("balance");
   const hears = view.page === "mic" || view.pick;
   if (hears !== hearing) {
     // the microphone is open only while there is something to see of it
@@ -538,11 +652,14 @@ function draw(other) {
   const [size, y] = BALL[view.page] || [0, 40];
   ball.style.transform = `translateY(${y - 100}px) scale(${(size || 60) / 200})`;
   ball.style.opacity = size ? 1 : 0;
+  ball.classList.toggle("hand", view.page === "first");
+  ball.classList.toggle("ear", view.page === "hearing");
+  ball.classList.toggle("wait", view.page === "login" && view.busy);
   if (other) {
     page.classList.remove("in");
     void page.offsetWidth;
     page.classList.add("in");
-    (document.getElementById("key") || document.getElementById("next"))?.focus({ focusVisible: false });
+    (document.getElementById("key") || document.getElementById("c-url") || document.getElementById("next"))?.focus({ focusVisible: false });
     return;
   }
   page.classList.remove("in");
@@ -585,34 +702,38 @@ const SAYS = {
     const start = !state;
     state = m.state;
     if (start && state.page === "speak" && any()) return move({ page: "home", pick: true });
-    if (start && state.page === "account" && any()) return move({ page: "account", look: state.use });
+    if (start && (state.page === "work" || state.page === "hear") && any()) return open(state.page);
     if (start) return move(state.first ? { page: "hello", setup: true } : { page: any() ? "home" : "first", setup: !any() });
     if (view.setup) return draw();
-    if (!any() && view.page !== "key" && view.page !== "login") return move({ page: "first", setup: true });
-    if (view.page === "account" && !(view.look === "gpt" ? state.acc.plan || state.acc.api : state.acc.deepseek)) return move({ page: "home" });
+    if (!any() && !["key", "custom", "login"].includes(view.page)) return move({ page: "first", setup: true });
     if (view.page === "prefs" && document.activeElement?.tagName === "INPUT") return; // not while somebody types
     draw();
   },
+  // m.side: what the account was connected for
   connected(m) {
+    const side = m.side;
     state = m.state;
-    if (m.who === "plan") return move({ page: "linked" });
-    if (view.page !== "key") return draw();
-    if (view.setup && view.from !== "talk") return leave();
-    move({ page: view.from === "first" ? "home" : view.from });
+    if (side === "work" && !state.hear) return move({ page: "hearing", linked: true });
+    if (view.setup) return move({ page: "mic", linked: true });
+    fresh = m.who;
+    if (view.from === "hearing") move({ page: "home", linked: true });
+    else move({ page: "model", side, tab: tabOf(side), linked: true, busy: false, wrong: "", key: "", edit: false, form: {}, test: null });
+    fresh = "";
   },
+  // cure, after signing in: again, or other: with another account
   failed(m) {
-    if (view.page === "key" || view.page === "login") move({ busy: false, wrong: m.why });
+    if (view.busy) move({ busy: false, wrong: m.why, cure: m.cure });
+  },
+  // what came of trying the user's own service. bad: the line that is to blame, if it is one of them
+  tested(m) {
+    if (view.test === "run") move({ test: { ok: m.ok, text: m.text, bad: m.bad } });
   },
   pasted(m) {
-    if (view.page === "key" && !view.busy) move({ key: m.text, wrong: "" });
-  },
-  balance(m) {
-    balance = m.text;
-    if (view.page === "account") draw();
+    if (document.getElementById("key") && !view.busy) move({ key: m.text, wrong: "" });
   },
   level: (m) => state && level(m.v),
   // the window was open already, and something wants to show this page
-  go: (m) => state && !view.setup && move(m.page === "speak" ? { page: "home", pick: true } : { page: "account", look: state.use }),
+  go: (m) => state && !view.setup && move(m.page === "speak" ? { page: "home", pick: true } : { page: "model", side: m.page === "hear" ? "hear" : "work", tab: tabOf(m.page === "hear" ? "hear" : "work") }),
   // key: what was pressed, name: how it is shown; without them it was a key that cannot be used. stop: the user wants none
   key(m) {
     if (!view.grab) return;

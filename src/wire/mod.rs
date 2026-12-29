@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, VecDeque};
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod chat;
@@ -27,7 +28,7 @@ mod responses;
 pub mod tests;
 
 /// The beginning of the id of a call the model never made as one: it has written it down as text. What became of it is told as text, too.
-const WRITTEN: &str = "written_";
+pub const WRITTEN: &str = "written_";
 /// The version of Anthropic's API that every service knows that is made after it. Nothing we use has changed since.
 const VERSION: &str = "2023-06-01";
 /// Claude has to be told how long an answer may get. The others know by themselves.
@@ -230,6 +231,20 @@ impl Manner {
 
     /// What it can be made to do without, given what it said when it turned a question down. None: there is nothing left.
     pub fn yielding(&self, error: &str) -> Option<Self> {
+        self.minding(error).or_else(|| {
+            // it does not say what it minds
+            let mut next = self.clone();
+            match self.format.extras().iter().find(|e| self.with(**e)) {
+                Some(e) => drop(next.without.insert(*e)),
+                None if self.depth != Depth::Silent => next.depth = Depth::Silent,
+                None => return None,
+            }
+            Some(next)
+        })
+    }
+
+    /// The same, but only if it says what it minds.
+    fn minding(&self, error: &str) -> Option<Self> {
         let low = error.to_lowercase();
         let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
         let named = |e: Extra| match e {
@@ -243,18 +258,12 @@ impl Manner {
             Extra::Thoughts => has(&["reasoning_content", "reasoning_details"]),
             Extra::OwnHeader => false,
         };
-        let sent: Vec<Extra> = self.format.extras().iter().copied().filter(|e| self.with(*e)).collect();
         let mut next = self.clone();
         let about_depth = self.depth != Depth::Silent && has(&["thinking", "reasoning", "effort"]);
-        match sent.iter().find(|e| named(**e)) {
+        match self.format.extras().iter().find(|e| self.with(**e) && named(**e)) {
             Some(e) => drop(next.without.insert(*e)),
             None if about_depth => next.depth = Depth::Silent,
-            // it does not say what it minds
-            None => match sent.first() {
-                Some(e) => drop(next.without.insert(*e)),
-                None if self.depth != Depth::Silent => next.depth = Depth::Silent,
-                None => return None,
-            },
+            None => return None,
         }
         Some(next)
     }
@@ -344,6 +353,81 @@ impl Manner {
     pub async fn post(&self, http: &reqwest::Client, address: &str, auth: Option<&HeaderValue>, body: Bytes) -> reqwest::Result<reqwest::Response> {
         self.signed(http.post(address), auth).header(CONTENT_TYPE, "application/json").body(body).send().await
     }
+}
+
+/// How a model says where something is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Places {
+    /// In pixels of the picture.
+    #[default]
+    Pixels,
+    /// From 0 to 1000 in both directions, whatever the size of the picture: 千问, Gemini.
+    Thousandths,
+}
+
+/// To a model that counts in thousandths every picture is as large as this. Nothing else has to know that it counts in another way.
+pub const GRID: (u32, u32) = (1000, 1000);
+
+impl Places {
+    /// The pixel of a picture of this size.
+    pub fn pixel(self, (x, y): (f64, f64), size: (u32, u32)) -> (f64, f64) {
+        match self {
+            Self::Pixels => (x, y),
+            Self::Thousandths => (x * size.0 as f64 / GRID.0 as f64, y * size.1 as f64 / GRID.1 as f64),
+        }
+    }
+}
+
+/// A service while it is being used.
+#[derive(Debug)]
+pub struct Service {
+    pub address: String,
+    pub places: Places,
+    /// It thinks before every answer, whatever it is told.
+    pub thinks: bool,
+    manner: Mutex<Manner>,
+}
+
+impl Service {
+    pub fn new(address: &str, manner: Manner, places: Places, thinks: bool) -> Self {
+        Self { address: address.into(), places, thinks, manner: Mutex::new(manner) }
+    }
+
+    pub fn manner(&self) -> Manner {
+        self.manner.lock().unwrap().clone()
+    }
+
+    /// Ask. `question`: as it is written in this manner. Services change: what one turns down by name today is left out from then on.
+    pub async fn ask(&self, http: &reqwest::Client, auth: Option<&HeaderValue>, question: impl Fn(&Manner) -> Bytes) -> Result<Answering> {
+        let mut m = self.manner();
+        loop {
+            let r = m.post(http, &self.address, auth, question(&m)).await?;
+            let status = r.status();
+            if status.is_success() {
+                *self.manner.lock().unwrap() = m.clone();
+                return Ok(Answering::new(r, m.format));
+            }
+            let text = r.text().await.unwrap_or_default();
+            match m.minding(&text) {
+                Some(next) if matches!(status.as_u16(), 400 | 422) => m = next,
+                _ => bail!("HTTP {status}: {}", text.chars().take(300).collect::<String>()),
+            }
+        }
+    }
+
+    /// Open the connection ahead of the first question.
+    pub async fn warm(&self, http: &reqwest::Client) {
+        if let Ok(mut url) = Url::parse(&self.address) {
+            url.set_path("/");
+            let _ = http.get(url).send().await;
+        }
+    }
+}
+
+/// What the model has written in its answer, if it has only written something. `r`: the response of the last event.
+pub fn written(r: &Value) -> Option<&str> {
+    r["said"].as_str()
 }
 
 /// The parts of something the user has said, results of calls that never were calls among them, and the results of the others.

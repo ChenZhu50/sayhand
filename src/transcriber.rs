@@ -112,7 +112,7 @@ pub fn form(fields: &[(&str, &str)], file: &[u8]) -> Vec<u8> {
 /// Where this service is asked, and the fields that go along with the recording.
 fn request(to: &Transcribe) -> (String, Vec<(&str, &str)>) {
     match to.api {
-        Api::OpenAi => {
+        Api::OpenAi | Api::Custom => {
             let mut fields = vec![("model", to.model.as_str())];
             fields.extend(to.languages.iter().map(|l| ("languages[]", l.as_str())));
             fields.extend(to.keywords.iter().map(|k| ("keywords[]", k.as_str())));

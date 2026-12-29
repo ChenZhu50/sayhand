@@ -108,6 +108,36 @@ pub const OPENAI: &str = "openai";
 /// What listens all the time when OpenAI does it.
 pub const GPT_LIVE: &str = "gpt-live-1.2";
 pub const DEEPSEEK: &str = "deepseek";
+/// A service of the user's own, entered in the settings window. There is one that works and one that hears, and they need not be the same.
+pub const CUSTOM: &str = "custom";
+/// What the settings say instead of a name if nobody writes down what is said: then there is only typing.
+const NOBODY: &str = "none";
+
+/// Who writes down what the user says. That has nothing to do with who does the work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ear {
+    OpenAi,
+    DeepSeek,
+    Custom,
+}
+
+impl Ear {
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::OpenAi, Self::DeepSeek, Self::Custom].into_iter().find(|e| e.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenAi => OPENAI,
+            Self::DeepSeek => DEEPSEEK,
+            Self::Custom => CUSTOM,
+        }
+    }
+
+    fn all() -> String {
+        [OPENAI, DEEPSEEK, CUSTOM].join("、")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Api {
@@ -115,15 +145,21 @@ pub enum Api {
     OpenAi,
     /// Remembers nothing: every question brings the whole conversation along.
     DeepSeek,
+    /// A service of the user's own, of which nothing is known beforehand.
+    Custom,
 }
 
 impl Api {
     pub fn named(name: &str) -> Option<Self> {
-        [(OPENAI, Self::OpenAi), (DEEPSEEK, Self::DeepSeek)].into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, a)| a)
+        [Self::OpenAi, Self::DeepSeek, Self::Custom].into_iter().find(|a| a.name().eq_ignore_ascii_case(name.trim()))
     }
 
     pub fn name(self) -> &'static str {
-        if self == Self::OpenAi { OPENAI } else { DEEPSEEK }
+        match self {
+            Self::OpenAi => OPENAI,
+            Self::DeepSeek => DEEPSEEK,
+            Self::Custom => CUSTOM,
+        }
     }
 }
 
@@ -160,9 +196,17 @@ lines!(ProviderLines {
     keep_tokens: u64,
     url: String,
     key_env: String,
+    /// Only in files of an earlier version, where every provider had its own ear: see `HearLines`.
     live: String,
     transcribe: String,
     price: Price,
+});
+
+lines!(HearLines {
+    /// The name of an ear, or "none". Not there: that of the same maker as the model, or whoever there is a key for.
+    by: String,
+    /// The microphone is open all the time, not only while a key is held.
+    always: bool,
 });
 
 /// The model that looks at the screen and works the mouse and the keyboard, and what goes with it.
@@ -194,8 +238,8 @@ pub struct Provider {
     pub url: String,
     /// The environment variable the key is in.
     pub key_env: String,
-    /// The model that listens all the time. Empty: the microphone is only open while the user holds a key. The name of DeepSeek: it is always
-    /// open, but without such a model, see `hears_all`.
+    /// The model that listens all the time. Empty: the microphone is only open while the user holds a key. The name of an ear: it is always
+    /// open, but without such a model, see `hears_all`. This and the next one follow from `Config::ear`.
     pub live: String,
     /// Who writes down what is said, unless `live` is a model that listens by itself.
     pub transcribe: String,
@@ -221,6 +265,11 @@ impl Provider {
             Api::DeepSeek => Self {
                 name: s(DEEPSEEK), api, auth: AuthMode::ApiKey, model: s("deepseek-flash"), effort: s("none"), think: s("high"), tier: String::new(), small_height: 0, halves: false, show_press: true, second_look: true, ahead: true, twice: true, plain_after_ms: 4000, keep_tokens: 48_000,
                 url: s(DEEPSEEK_URL), key_env: s("DEEPSEEK_API_KEY"), live: String::new(), transcribe: s(DEEPSEEK), price: Price::default(), loose: Arc::default(),
+            },
+            // where it is and what it is called has to be entered
+            Api::Custom => Self {
+                name: s(CUSTOM), api, auth: AuthMode::ApiKey, model: String::new(), effort: s("none"), think: s("medium"), tier: String::new(), small_height: 600, halves: false, show_press: false, second_look: false, ahead: false, twice: false, plain_after_ms: 0, keep_tokens: 24_000,
+                url: String::new(), key_env: s("SAYHAND_CUSTOM_KEY"), live: String::new(), transcribe: s(OPENAI), price: Price::default(), loose: Arc::default(),
             },
         }
     }
@@ -253,7 +302,7 @@ impl Default for Provider {
     }
 }
 
-section!(LiveLines { watch: bool = false, decide: String = "gpt-6-luna".into(), gate: f64 = 0.6, deepseek_gate: f64 = 0.5, act_gate: f64 = 0.3, open_apps: bool = false, open_gate: f64 = 0.8, ask_every_ms: u64 = 1000, pause_ms: u64 = 700, open_task: bool = true, task_talk_s: u64 = 120, task_quiet_s: u64 = 600, url: Option<String> = None, key_env: Option<String> = None });
+section!(LiveLines { model: String = GPT_LIVE.into(), watch: bool = false, decide: String = "gpt-6-luna".into(), gate: f64 = 0.6, deepseek_gate: f64 = 0.5, act_gate: f64 = 0.3, open_apps: bool = false, open_gate: f64 = 0.8, ask_every_ms: u64 = 1000, pause_ms: u64 = 700, open_task: bool = true, task_talk_s: u64 = 120, task_quiet_s: u64 = 600, url: Option<String> = None, key_env: Option<String> = None });
 
 /// How the model that listens is reached, and what it does.
 #[derive(Clone, Debug, Default)]
@@ -317,6 +366,10 @@ pub struct Config {
     /// The one that is used.
     #[serde(skip)]
     pub provider: Provider,
+    hear: HearLines,
+    /// Who hears the user; None: nobody.
+    #[serde(skip)]
+    pub ear: Option<Ear>,
     pub live: LiveLines,
     transcribe: BTreeMap<String, TranscribeLines>,
     pub budget: Budget,
@@ -394,15 +447,51 @@ impl Config {
         self.proxy = crate::proxy::parse(&self.app.proxy)?;
         self.provider = self.named(&self.model.provider)?;
         self.provider.auth = auth.unwrap_or(self.provider.auth);
+        let p = &self.provider;
+        let ear = match self.hear.by.as_deref().map(str::trim) {
+            Some(by) if by.eq_ignore_ascii_case(NOBODY) => None,
+            Some(by) => Some(Ear::named(by).ok_or_else(|| format!("[hear] by = \"{by}\" 不支持，可用：{}、{NOBODY}", Ear::all()))?),
+            // as it was written down by an earlier version
+            None if !p.live.is_empty() => Some(Ear::named(&p.live).unwrap_or(Ear::OpenAi)),
+            None => Some(Ear::named(&p.transcribe).ok_or_else(|| format!("[provider.{}] transcribe = \"{}\" 不支持，可用：{}", p.name, p.transcribe, Ear::all()))?),
+        };
+        if self.hear.always == Some(false) {
+            self.provider.live.clear();
+        }
+        let always = self.hear.always.unwrap_or(!self.provider.live.is_empty());
+        self.heard_by(ear, always);
         self.check()?;
         Ok(self)
+    }
+
+    /// From now on this one hears the user. `always`: also while no key is held.
+    pub fn heard_by(&mut self, ear: Option<Ear>, always: bool) {
+        self.ear = ear;
+        let p = &mut self.provider;
+        p.live = match ear {
+            Some(Ear::OpenAi) if always && (p.live.is_empty() || Ear::named(&p.live).is_some()) => self.live.model.clone(),
+            Some(Ear::OpenAi) if always => std::mem::take(&mut p.live),
+            Some(e) if always => e.name().into(),
+            _ => String::new(),
+        };
+        p.transcribe = ear.map_or(NOBODY, Ear::name).into();
+    }
+
+    /// The settings name somebody who hears the user, or say that nobody does. Otherwise it is whoever can.
+    pub fn ear_is_chosen(&self) -> bool {
+        self.hear.by.is_some()
+    }
+
+    /// As it is chosen, even if there is nobody who could do it.
+    pub fn always(&self) -> bool {
+        self.hear.always.unwrap_or(!self.provider.live.is_empty())
     }
 
     /// What is written down about this provider, completed by what the program is delivered with.
     pub fn named(&self, name: &str) -> Result<Provider, String> {
         let name = name.trim();
         let found = self.providers.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(name));
-        let Some(api) = found.and_then(|(_, l)| l.api.as_deref()).map_or_else(|| Api::named(name), Api::named) else {
+        let Some(api) = Api::named(found.and_then(|(_, l)| l.api.as_deref()).unwrap_or(name)) else {
             return Err(match found {
                 None => {
                     let mut all: Vec<_> = [OPENAI, DEEPSEEK].map(String::from).into_iter().chain(self.providers.keys().cloned()).collect();
@@ -410,11 +499,12 @@ impl Config {
                     all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
                     format!("[model] provider = \"{name}\" 未定义，可用：{}", all.join("、"))
                 }
-                Some((n, _)) => format!("[provider.{n}] api 应为 {OPENAI} 或 {DEEPSEEK}"),
+                Some((n, _)) => format!("[provider.{n}] api 应为 {OPENAI}、{DEEPSEEK} 或 {CUSTOM}"),
             });
         };
         let (base, l) = (Provider::of(api), found.map(|f| f.1.clone()).unwrap_or_default());
-        let own = Api::named(name).is_none();
+        // somebody may have called theirs "custom" before there was one here
+        let own = Api::named(name).is_none_or(|a| a == Api::Custom);
         if own && (name.eq_ignore_ascii_case(LIVE) || name.is_empty() || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '.'])) {
             return Err(format!("[provider.{name}]：名称不能用作文件夹名（对应 prompts/<name>/）"));
         }
@@ -457,7 +547,7 @@ impl Config {
 
     /// The microphone is always open, and what is said is written down by the transcription service at every pause.
     pub fn hears_all(&self) -> bool {
-        self.provider.live.eq_ignore_ascii_case(DEEPSEEK)
+        Ear::named(&self.provider.live).is_some_and(|e| e != Ear::OpenAi)
     }
 
     /// Every sentence comes as a whole and is meant for us: with a key held, or typed.
@@ -482,14 +572,30 @@ impl Config {
         })
     }
 
-    /// Who writes down what is said while the key is held. The address and the key are those of the provider from the same maker, unless others
-    /// are written down.
-    pub fn transcriber(&self) -> Result<Transcribe, String> {
-        let name = self.provider.transcribe.trim();
-        let api = Api::named(name).ok_or_else(|| format!("[provider.{}] transcribe = \"{name}\" 不支持，可用：{OPENAI}、{DEEPSEEK}", self.provider.name))?;
-        let l = self.transcribe.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(name)).map(|(_, l)| l.clone()).unwrap_or_default();
-        let home = if self.provider.api == api { self.provider.clone() } else { self.named(api.name())? };
-        let (model, usd, streaming) = if api == Api::OpenAi { ("gpt-transcribe", 0.27, "gpt-live-transcribe") } else { ("asr", 0.058, "") };
+    /// Who writes down what is said while the key is held; None: nobody does.
+    pub fn transcriber(&self) -> Result<Option<Transcribe>, String> {
+        self.ear.map(|e| self.transcriber_of(e)).transpose()
+    }
+
+    /// The address and the key are those of the provider from the same maker, unless others are written down.
+    pub fn transcriber_of(&self, ear: Ear) -> Result<Transcribe, String> {
+        let l = self.transcribe.iter().find(|(n, _)| Ear::named(n) == Some(ear)).map(|(_, l)| l.clone()).unwrap_or_default();
+        let api = match ear {
+            Ear::OpenAi => Api::OpenAi,
+            Ear::DeepSeek => Api::DeepSeek,
+            Ear::Custom => Api::Custom,
+        };
+        let home = match ear {
+            // not the one that does the work: it has an address and a key of its own
+            Ear::Custom => Provider { key_env: "SAYHAND_HEAR_KEY".into(), ..Provider::of(api) },
+            _ if self.provider.api == api && self.provider.name != CUSTOM => self.provider.clone(),
+            _ => self.named(api.name())?,
+        };
+        let (model, usd, streaming) = match ear {
+            Ear::OpenAi => ("gpt-transcribe", 0.27, "gpt-live-transcribe"),
+            Ear::DeepSeek => ("asr", 0.058, ""),
+            Ear::Custom => ("", 0.0, ""),
+        };
         Ok(Transcribe {
             api,
             model: l.model.unwrap_or(model.into()),
@@ -508,24 +614,26 @@ impl Config {
     fn check(&self) -> Result<(), String> {
         let (b, live, transcriber) = (&self.provider, self.duplex(), self.transcriber()?);
         let section = format!("[provider.{}]", b.name);
-        if self.hears_all() && b.api != Api::DeepSeek {
-            return Err(format!("{section} live = \"{DEEPSEEK}\" 需要 DeepSeek 的模型；OpenAI 可用 \"gpt-live-1.2\"，或设为 \"\" 按住说话"));
+        if let Some(n) = self.transcribe.keys().find(|n| Ear::named(n).is_none()) {
+            return Err(format!("[transcribe.{n}] 不支持，可用：{}", Ear::all()));
         }
-        if let Some(n) = self.transcribe.keys().find(|n| Api::named(n).is_none()) {
-            return Err(format!("[transcribe.{n}] 不支持，可用：{OPENAI}、{DEEPSEEK}"));
-        }
-        for (place, url) in [(section.as_str(), &b.url), ("[live]", live.as_ref().map_or(&b.url, |l| &l.url)), ("[transcribe]", &transcriber.url)] {
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
+        for (place, url) in [(section.as_str(), &b.url), ("[live]", live.as_ref().map_or(&b.url, |l| &l.url)), ("[transcribe]", transcriber.as_ref().map_or(&b.url, |t| &t.url))] {
+            // speech may go over a line that stays open
+            let line = place == "[transcribe]" && self.ear == Some(Ear::Custom) && url.starts_with("wss://");
+            if !(line || url.starts_with("https://") || url.starts_with("http://")) {
                 return Err(format!("{place} url 应以 https:// 或 http:// 开头，当前为 \"{url}\""));
             }
         }
         if b.model.trim().is_empty() {
             return Err(format!("{section} model 不能为空"));
         }
+        if transcriber.as_ref().is_some_and(|t| t.model.trim().is_empty()) {
+            return Err(format!("[transcribe.{}] model 不能为空", b.transcribe));
+        }
         if b.auth == AuthMode::Chatgpt && (b.api != Api::OpenAi || b.url.trim_end_matches('/') != OPENAI_URL) {
             return Err(format!("{section} auth = \"chatgpt\" 只能用于 {OPENAI}，且 url 必须是 {OPENAI_URL}"));
         }
-        for (place, key) in [(section.as_str(), &b.key_env), ("[live]", live.as_ref().map_or(&b.key_env, |l| &l.key_env)), ("[transcribe]", &transcriber.key_env)] {
+        for (place, key) in [(section.as_str(), &b.key_env), ("[live]", live.as_ref().map_or(&b.key_env, |l| &l.key_env)), ("[transcribe]", transcriber.as_ref().map_or(&b.key_env, |t| &t.key_env))] {
             if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.starts_with("sk") {
                 return Err(format!("{place} key_env 应为环境变量名，例如 \"{}\"，不能是 key 本身", Provider::of(b.api).key_env));
             }
@@ -668,16 +776,35 @@ pub fn renew(own: &str, old: &str, new: &str) -> String {
 /// An update never changes how the user is used to talk, whatever the program is delivered with from then on. `own`: their file before the
 /// update. `old`: as it was delivered then. `new`: their file after it.
 pub fn as_they_talk(own: &str, old: &str, new: String) -> Result<String, String> {
-    let (theirs, before) = (entries(own), entries(old));
-    let mut text = new;
-    for provider in [OPENAI, DEEPSEEK] {
-        let live = |all: &[Entry]| all.iter().find(|e| e.on && e.path == ["provider", provider, "live"]).map(|e| e.value.clone());
-        let Some(was) = live(&theirs).or_else(|| live(&before)) else { continue };
-        if live(&entries(&text)).as_ref() != Some(&was) {
-            text = with_line(&text, &format!("provider.{provider}"), "live", &was.to_string())?;
+    let (theirs, before, now) = (entries(own), entries(old), entries(&new));
+    let line = |all: &[Entry], path: &[&str]| all.iter().find(|e| e.on && e.path == path).map(|e| e.value.clone());
+    let was = |path: &[&str]| line(&theirs, path).or_else(|| line(&before, path));
+    let text = |v: Option<Value>| v.and_then(|v| Some(v.as_str()?.trim().to_string())).unwrap_or_default();
+    let mut out = new.clone();
+    let mut put = |section: &str, key: &str, value: Value| -> Result<(), String> {
+        if line(&now, &[section, key]).as_ref() != Some(&value) {
+            out = with_line(&out, section, key, &value.to_string())?;
         }
+        Ok(())
+    };
+    if was(&["hear", "always"]).is_some() {
+        put("hear", "always", was(&["hear", "always"]).expect("just seen"))?;
+        return Ok(out);
     }
-    Ok(text)
+    // every provider had an ear of its own then; the one of who does the work counts
+    let provider = Some(text(was(&["model", "provider"]))).filter(|p| !p.is_empty()).unwrap_or(OPENAI.into());
+    let of = |key: &str| text(was(&["provider", &provider, key]));
+    let (live, by) = (of("live"), of("transcribe"));
+    let ear = if live.is_empty() { Ear::named(&by) } else { Some(Ear::named(&live).unwrap_or(Ear::OpenAi)) };
+    put("hear", "always", Value::Boolean(!live.is_empty()))?;
+    // that of the same maker is what comes of it anyway, and of a ChatGPT plan it depends on the keys there are
+    if let Some(e) = ear.filter(|e| !e.name().eq_ignore_ascii_case(&provider)) {
+        put("hear", "by", Value::from(e.name()))?;
+    }
+    if !live.is_empty() && Ear::named(&live).is_none() && live != GPT_LIVE {
+        put("live", "model", Value::from(live))?;
+    }
+    Ok(out)
 }
 
 /// The settings with another value on one line, everything else as it was. `section`: such as "model" or "provider.openai". `value`: as it is
@@ -722,9 +849,9 @@ mod tests {
         for provider in [OPENAI, DEEPSEEK] {
             let file = Config::parse(text, Some(provider)).unwrap().settle(None).unwrap();
             let bare = read(&format!("[model]\nprovider = \"{provider}\"")).unwrap();
-            let all = |c: &Config| format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", (&c.app, &c.memory), c.provider, c.duplex(), (c.live.gate, c.live.deepseek_gate, c.live.act_gate, c.live.ask_every_ms, c.live.pause_ms, c.live.open_task, c.live.task_talk_s, c.live.task_quiet_s), c.model, c.hotkeys, c.mouse, c.screen, c.session, c.audio, (&c.budget, &c.log));
+            let all = |c: &Config| format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", (&c.app, &c.memory), (c.ear, c.always(), &c.live.model), c.provider, c.duplex(), (c.live.gate, c.live.deepseek_gate, c.live.act_gate, c.live.ask_every_ms, c.live.pause_ms, c.live.open_task, c.live.task_talk_s, c.live.task_quiet_s), c.model, c.hotkeys, c.mouse, c.screen, c.session, c.audio, (&c.budget, &c.log));
             assert_eq!(all(&file), all(&bare));
-            let (mut a, b) = (file.transcriber().unwrap(), bare.transcriber().unwrap());
+            let (mut a, b) = (file.transcriber().unwrap().unwrap(), bare.transcriber().unwrap().unwrap());
             if provider == OPENAI {
                 assert_eq!(std::mem::take(&mut a.languages), ["zh", "en"], "a hint in the file");
             }
@@ -789,16 +916,59 @@ mod tests {
     #[test]
     fn an_update_does_not_change_how_the_user_talks() {
         let new = include_str!("../defaults/settings.toml").replace("\r\n", "\n");
-        let talks = |text: &str| [OPENAI, DEEPSEEK].map(|p| read(text).unwrap().named(p).unwrap().live);
-        assert_eq!(talks(&new), ["", ""], "whoever is new holds a key");
-        let old = "[provider.openai]\nmodel = \"m\"\nlive = \"gpt-live-1.2\"\n[provider.deepseek]\nlive = \"\"\n";
+        let after = |own: &str, old: &str| {
+            let c = read(&as_they_talk(own, old, renew(own, old, &new)).unwrap()).unwrap();
+            (c.provider.live.clone(), c.ear, c.always(), c.ear_is_chosen())
+        };
+        let c = read(&new).unwrap();
+        assert!(c.provider.live.is_empty() && !c.always() && !c.ear_is_chosen(), "whoever is new holds a key");
+        // every provider had an ear of its own, and the one of who does the work counts
+        let old = "[model]\nprovider = \"openai\"\n[provider.openai]\nmodel = \"m\"\nlive = \"gpt-live-1.2\"\ntranscribe = \"openai\"\n[provider.deepseek]\nlive = \"\"\ntranscribe = \"deepseek\"\n";
         // never touched, or the line is not there any more
-        assert_eq!(talks(&as_they_talk(old, old, new.clone()).unwrap()), ["gpt-live-1.2", ""]);
-        assert_eq!(talks(&as_they_talk("[model]\nprovider = \"openai\"\n", old, new.clone()).unwrap()), ["gpt-live-1.2", ""]);
+        assert_eq!(after(old, old), (GPT_LIVE.into(), Some(Ear::OpenAi), true, false));
+        assert_eq!(after("[model]\nprovider = \"openai\"\n", old), (GPT_LIVE.into(), Some(Ear::OpenAi), true, false));
         // and what they chose
-        let own = "[provider.openai]\nlive = \"\"\n[provider.deepseek]\nlive = \"deepseek\"\n";
-        assert_eq!(talks(&as_they_talk(own, old, new.clone()).unwrap()), ["", "deepseek"]);
+        let with = |changes: &[(&str, &str, &str)]| changes.iter().fold(old.to_string(), |t, (s, k, v)| with_line(&t, s, k, &format!("\"{v}\"")).unwrap());
+        assert_eq!(after(&with(&[("provider.openai", "live", "")]), old), (String::new(), Some(Ear::OpenAi), false, false));
+        assert_eq!(after(&with(&[("model", "provider", "deepseek"), ("provider.deepseek", "live", "deepseek")]), old), ("deepseek".into(), Some(Ear::DeepSeek), true, false));
+        assert_eq!(after(&with(&[("model", "provider", "deepseek"), ("provider.deepseek", "live", "gpt-live-1.2")]), old), (GPT_LIVE.into(), Some(Ear::OpenAi), true, true));
+        assert_eq!(after(&with(&[("provider.openai", "live", ""), ("provider.openai", "transcribe", "deepseek")]), old), (String::new(), Some(Ear::DeepSeek), false, true));
+        assert_eq!(after(&with(&[("provider.openai", "live", "gpt-live-2")]), old).0, "gpt-live-2", "a model of their own");
+        // from then on it is about the new lines
         assert_eq!(as_they_talk(&new, &new, new.clone()).unwrap(), new);
+        let own = with_line(&with_line(&new, "hear", "always", "true").unwrap(), "hear", "by", "\"deepseek\"").unwrap();
+        assert_eq!(after(&own, &new), ("deepseek".into(), Some(Ear::DeepSeek), true, true));
+    }
+
+    #[test]
+    fn who_hears_has_nothing_to_do_with_who_works() {
+        let how = |text: &str| read(text).map(|c| (c.ear, c.provider.live.clone(), c.transcriber().unwrap().map(|t| t.key_env)));
+        let (plan, custom) = ("[provider.openai]\nauth = \"chatgpt\"\n", "[transcribe.custom]\nurl = \"https://a.example/v1\"\nmodel = \"ear\"\n");
+        let key = |name: &str| Some(name.to_string());
+        assert_eq!(how(&format!("{plan}[hear]\nby = \"deepseek\"")).unwrap(), (Some(Ear::DeepSeek), String::new(), key("DEEPSEEK_API_KEY")));
+        assert_eq!(how(&format!("{plan}[hear]\nby = \"deepseek\"\nalways = true")).unwrap(), (Some(Ear::DeepSeek), "deepseek".into(), key("DEEPSEEK_API_KEY")));
+        assert_eq!(how("[model]\nprovider = \"deepseek\"\n[hear]\nby = \"openai\"\nalways = true").unwrap(), (Some(Ear::OpenAi), GPT_LIVE.into(), key("OPENAI_API_KEY")));
+        assert_eq!(how(&format!("{custom}[hear]\nby = \"custom\"\nalways = true")).unwrap(), (Some(Ear::Custom), "custom".into(), key("SAYHAND_HEAR_KEY")));
+        assert_eq!(how("[hear]\nby = \"none\"\nalways = true").unwrap(), (None, String::new(), None), "there is only typing");
+        // the new lines win over those of an earlier version
+        assert_eq!(how("[provider.openai]\nlive = \"gpt-live-1.2\"\n[hear]\nalways = false").unwrap().1, "");
+        assert!(how("[hear]\nby = \"me\"").unwrap_err().contains("openai、deepseek、custom、none"));
+        assert!(how("[hear]\nby = \"custom\"").is_err(), "without an address");
+        assert!(how(&custom.replace("https", "wss").replace("[t", "[hear]\nby = \"custom\"\n[t")).is_ok(), "a line that stays open");
+    }
+
+    #[test]
+    fn a_service_of_the_users_own_is_an_address_and_a_name() {
+        let c = read("[model]\nprovider = \"custom\"\n[provider.custom]\nurl = \"https://a.example/v1\"\nmodel = \"hand\"").unwrap();
+        let p = &c.provider;
+        assert_eq!((p.name.as_str(), p.api, p.model.as_str(), p.tier.as_str(), p.key_env.as_str()), (CUSTOM, Api::Custom, "hand", "", "SAYHAND_CUSTOM_KEY"));
+        assert_eq!(c.transcriber().unwrap().unwrap().url, OPENAI_URL, "its address is not that of the ear");
+        assert!(read("[model]\nprovider = \"custom\"").is_err());
+        // one that somebody called so before there was one here works as it did
+        let p = read("[model]\nprovider = \"custom\"\n[provider.custom]\napi = \"openai\"\nmodel = \"m\"").unwrap().provider;
+        assert_eq!((p.name.as_str(), p.api, p.url.as_str(), p.key_env.as_str()), (CUSTOM, Api::OpenAi, OPENAI_URL, "OPENAI_API_KEY"));
+        // while it is not used it may be there in half
+        assert!(read("[provider.custom]\nurl = \"\"\nmodel = \"\"").is_ok());
     }
 
     #[test]
@@ -819,20 +989,20 @@ mod tests {
     fn one_line_changes_the_provider_and_everything_that_goes_with_it() {
         let c = read("[model]\nprovider = \"deepseek\"").unwrap();
         assert_eq!((c.provider.name.as_str(), c.provider.model.as_str(), c.provider.at("responses").as_str()), ("deepseek", "deepseek-flash", "https://api.deepseek.com/responses"));
-        let s = c.transcriber().unwrap();
+        let s = c.transcriber().unwrap().unwrap();
         assert!(c.duplex().is_none() && s.api == Api::DeepSeek);
         let keys = [&c.provider.key_env, &s.key_env, &c.provider.url, &s.url];
         assert!(keys.iter().all(|k| !k.to_lowercase().contains("openai")), "nothing of OpenAI is needed: {keys:?}");
         // and what was written down for it counts
         let c = read("[model]\nprovider = \"deepseek\"\n[provider.deepseek]\neffort = \"low\"\nurl = \"http://127.0.0.1:1/\"\n[provider.openai]\nmodel = \"other\"").unwrap();
-        assert_eq!((c.provider.effort.as_str(), c.provider.model.as_str(), c.transcriber().unwrap().url.as_str()), ("low", "deepseek-flash", "http://127.0.0.1:1/"));
+        assert_eq!((c.provider.effort.as_str(), c.provider.model.as_str(), c.transcriber().unwrap().unwrap().url.as_str()), ("low", "deepseek-flash", "http://127.0.0.1:1/"));
         // the two can be mixed
         let c = read("[model]\nprovider = \"deepseek\"\n[provider.deepseek]\nlive = \"gpt-live-1.2\"\ntranscribe = \"openai\"").unwrap();
-        let (l, s) = (c.duplex().unwrap(), c.transcriber().unwrap());
+        let (l, s) = (c.duplex().unwrap(), c.transcriber().unwrap().unwrap());
         assert_eq!((l.key_env.as_str(), s.key_env.as_str(), s.api, c.provider.key_env.as_str()), ("OPENAI_API_KEY", "OPENAI_API_KEY", Api::OpenAi, "DEEPSEEK_API_KEY"));
         // one address for everything of a maker
         let c = read("[provider.openai]\nlive = \"gpt-live-1.2\"\nurl = \"https://proxy/v1\"").unwrap();
-        assert_eq!((c.duplex().unwrap().url.as_str(), c.transcriber().unwrap().url.as_str()), ("https://proxy/v1", "https://proxy/v1"));
+        assert_eq!((c.duplex().unwrap().url.as_str(), c.transcriber().unwrap().unwrap().url.as_str()), ("https://proxy/v1", "https://proxy/v1"));
         assert!(read("[provider.openai]\nlive = \"\"").unwrap().duplex().is_none());
     }
 
@@ -870,8 +1040,7 @@ mod tests {
             assert_eq!(how(with(name).unwrap()), (false, true, None), "nothing of OpenAI is needed");
         }
         assert_eq!(how(with("gpt-live-1.2").unwrap()), (false, false, Some("gpt-live-1.2".into())));
-        let e = read("[provider.openai]\nlive = \"deepseek\"").unwrap_err();
-        assert!(e.contains("[provider.openai]") && e.contains("gpt-live-1.2"), "{e}");
+        assert_eq!(how(read("[provider.openai]\nlive = \"deepseek\"").unwrap()), (false, true, None), "whoever does the work");
     }
 
     #[test]
@@ -929,6 +1098,7 @@ mod tests {
             ("[provider.openai]\nkey_env = \"sk-abc\"", "key_env"),
             ("[model]\nprovider = \"deepseek\"\n[provider.deepseek]\ntier = \"fast\"", "tier"),
             ("[transcribe.other]\nmodel = \"a\"", "other"),
+            ("[hear]\nby = \"gpt\"", "gpt"),
             ("[mouse]\nsize = 500", "12–64"),
             ("[mouse]\nstroke_ms = 5", "20–120"),
             ("[hotkeys]\ntoggle = \"ctrl+banana\"", "banana"),

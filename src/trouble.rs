@@ -35,8 +35,8 @@ pub enum Trouble {
 /// What a press on the button beside the words does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cure {
-    /// Open the settings on this page.
-    Settings(&'static str),
+    /// Open the settings, on the page that is about it.
+    Settings,
     /// Open this address in the browser.
     Web(&'static str),
     /// Try once more.
@@ -70,8 +70,14 @@ impl Trouble {
     }
 
     pub fn text(self) -> String {
-        let who = |a: Api| if a == Api::DeepSeek { "DeepSeek" } else { "OpenAI" };
+        let who = |a: Api| match a {
+            Api::OpenAi => "OpenAI",
+            Api::DeepSeek => "DeepSeek",
+            Api::Custom => t("自定义 API", "Your API"),
+        };
         match self {
+            Self::Key(Api::Custom) => t("自定义 API 的 Key 无效", "Your API’s key is invalid").into(),
+            Self::Unreachable(Api::Custom) => t("无法连接自定义 API", "Can’t reach your API").into(),
             Self::Key(a) => format!("{} {}", who(a), t("API Key 无效", "API key is invalid")),
             Self::Money(a) => t(format!("{} 余额不足", who(a)), format!("{} balance is empty", who(a))),
             Self::Used => t("ChatGPT 额度已用完", "ChatGPT usage limit reached").into(),
@@ -89,12 +95,13 @@ impl Trouble {
 
     pub fn cure(self) -> Option<Cure> {
         Some(match self {
-            Self::Key(_) | Self::Login | Self::Region(_) => Cure::Settings("account"),
+            Self::Key(_) | Self::Login | Self::Region(_) | Self::Silent | Self::NoMic => Cure::Settings,
             Self::Money(Api::DeepSeek) => Cure::Web("pay-deepseek"),
-            Self::Money(_) => Cure::Web("pay-api"),
+            Self::Money(Api::OpenAi) => Cure::Web("pay-api"),
+            // where that is paid for is known to nobody here
+            Self::Money(Api::Custom) => Cure::Again,
             Self::Used => Cure::Web("usage"),
             Self::Busy(_) | Self::Offline | Self::Unreachable(_) | Self::Lost => Cure::Again,
-            Self::Silent | Self::NoMic => Cure::Settings("speak"),
             Self::Budget => return None,
         })
     }
@@ -102,8 +109,8 @@ impl Trouble {
     /// What stands on the button.
     pub fn button(self) -> &'static str {
         match (self, self.cure()) {
-            (Self::Money(_), _) => t("充值", "Top up"),
-            (_, Some(Cure::Settings(_))) => t("设置", "Settings"),
+            (Self::Money(_), Some(Cure::Web(_))) => t("充值", "Top up"),
+            (_, Some(Cure::Settings)) => t("设置", "Settings"),
             (_, Some(Cure::Web(_))) => t("查看", "View"),
             (_, Some(Cure::Again)) => t("重试", "Try again"),
             (_, None) => "",

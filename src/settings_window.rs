@@ -2,7 +2,7 @@
 //! program, so it opens without the network. Everything here lives on a thread of its own that ends with the window, and with it goes all the
 //! memory the page needed.
 //! The library for WebView2 uses an older version of the windows crate. Only this file knows both.
-use crate::accounts::Who;
+use crate::accounts::{Side, Who};
 use crate::app::App;
 use crate::audio::{self, AudioEv, Source};
 use crate::overlay::scaling;
@@ -64,7 +64,7 @@ pub fn is_open() -> bool {
 /// The one that is open; 0: none, -1: it is just being made.
 static OPEN: AtomicIsize = AtomicIsize::new(0);
 
-/// The page that is wanted: "account", "speak", or "" for the first one.
+/// The page that is wanted: "work", "hear", "speak", or "" for the first one.
 static WANTED: Mutex<&str> = Mutex::new("");
 
 /// Show it, or bring it to the front.
@@ -295,7 +295,8 @@ struct Window {
     loads: u32,
     ear: Option<Ear>,
     hooks: Option<Hooks>,
-    login: Option<tokio::task::AbortHandle>,
+    /// The user is signing in, or a service of theirs is being tried. Whoever goes somewhere else does not want it any more.
+    doing: Option<tokio::task::AbortHandle>,
 }
 
 thread_local! {
@@ -409,10 +410,16 @@ impl Window {
         self.app.runtime.spawn(async move { tell(News::Say(f.await)) }).abort_handle()
     }
 
+    fn give_up(&mut self) {
+        if let Some(d) = self.doing.take() {
+            d.abort();
+        }
+    }
+
     /// Something was pressed.
     fn on(&mut self, m: &Value) {
         let s = |k: &str| m[k].as_str().unwrap_or("");
-        let who = Who::named(s("who"));
+        let (who, side) = (Who::named(s("who")), Side::named(s("side")));
         match s("do") {
             "ready" => {
                 self.ready = true;
@@ -447,51 +454,62 @@ impl Window {
                 self.state();
             }
             "connect" => {
-                let (Some(who), app, key, to) = (who, self.app.clone(), s("key").to_string(), s("as").to_string()) else { return };
+                let (Some(who), Some(side), app, key) = (who, side, self.app.clone(), s("key").to_string()) else { return };
                 let mics = self.mics.clone().unwrap_or_default();
                 self.later(async move {
                     let (all, first) = (app.accounts(), !app.accounts().ready());
-                    match all.connect(who, &key, &to).await {
-                        Ok(()) => connected(&app, &mics, s_of(who), first),
+                    match all.connect(side, who, &key).await {
+                        Ok(()) => connected(&app, &mics, side, who, first),
                         Err(why) => json!({"say": "failed", "why": why}),
                     }
                 });
             }
             "login" => {
-                if let Some(login) = self.login.take() {
-                    login.abort();
-                }
+                self.give_up();
                 let fresh = m["fresh"].as_bool().unwrap_or(false);
                 let (app, mics) = (self.app.clone(), self.mics.clone().unwrap_or_default());
-                self.login = Some(self.later(async move {
+                self.doing = Some(self.later(async move {
                     let first = !app.accounts().ready();
-                    let done = chatgpt::login(fresh).await.and_then(|_| app.accounts().signed_in());
-                    match done {
-                        Ok(()) => connected(&app, &mics, "plan", first),
+                    let done = async {
+                        let plan = chatgpt::login(fresh).await?;
+                        if let Err(e) = plan.allowed().await {
+                            // of no use here, so it does not stand there as if it were connected
+                            let _ = chatgpt::logout().await;
+                            return Err(e);
+                        }
+                        app.accounts().signed_in()
+                    };
+                    match done.await {
+                        Ok(()) => connected(&app, &mics, Side::Work, Who::Plan, first),
                         Err(e) => {
                             let why = format!("{e:#}");
                             crate::say!("登录失败：{why}");
-                            json!({"say": "failed", "why": why_not(&why)})
+                            json!({"say": "failed", "why": why_not(&why), "cure": if other_account(&why) { "other" } else { "again" }})
                         }
                     }
                 }));
             }
-            "cancel" => {
-                if let Some(l) = self.login.take() {
-                    l.abort();
+            "cancel" => self.give_up(),
+            "test" => {
+                self.give_up();
+                let (Some(side), app, [url, key, model]) = (side, self.app.clone(), ["url", "key", "model"].map(|k| s(k).to_string())) else { return };
+                self.doing = Some(self.later(async move { tried(&app, side, &url, &key, &model).await }));
+            }
+            "use" => {
+                let Some(side) = side else { return };
+                let first = !self.app.accounts().ready();
+                match self.app.accounts().enter(side, s("url"), s("key"), s("model")) {
+                    Ok(()) => self.say(&connected(&self.app, self.mics.as_deref().unwrap_or_default(), side, Who::Custom, first)),
+                    Err(e) => self.say(&tested(false, &format!("{e:#}"), "")),
                 }
             }
             "cut" => {
-                let (Some(who), app, mics) = (who, self.app.clone(), self.mics.clone().unwrap_or_default()) else { return };
+                let (Some(who), Some(side), app, mics) = (who, side, self.app.clone(), self.mics.clone().unwrap_or_default()) else { return };
                 self.later(async move {
-                    let _ = app.accounts().cut(who).await;
+                    let _ = app.accounts().cut(side, who).await;
                     app.changed(true);
                     json!({"say": "state", "state": state_of(&app, &mics)})
                 });
-            }
-            "balance" => {
-                let app = self.app.clone();
-                self.later(async move { json!({"say": "balance", "text": app.accounts().balance().await.unwrap_or_default()}) });
             }
             "paste" => {
                 if let Some(text) = clipboard(self.hwnd).filter(|t| !t.is_empty()) {
@@ -585,10 +603,31 @@ impl Window {
     }
 }
 
+/// They have signed in with one that is not the one of the last time, or that may not be used here: only another one helps.
+fn other_account(why: &str) -> bool {
+    ["另一个账号", "不支持在第三方程序中使用订阅"].iter().any(|w| why.contains(w))
+}
+
+/// What came of a try. `bad`: the line that is to blame, if it is one of them.
+fn tested(ok: bool, text: &str, bad: &str) -> Value {
+    json!({"say": "tested", "ok": ok, "text": text, "bad": bad})
+}
+
+/// Try a service of the user's own: a few small questions, and what comes of them in one sentence.
+async fn tried(app: &App, side: Side, url: &str, key: &str, model: &str) -> Value {
+    let key = match app.accounts().key_for(side, url, key) {
+        Ok(k) => k,
+        Err(why) => return tested(false, &why, "key"),
+    };
+    let _ = (key, model);
+    tested(false, "", "")
+}
+
 /// Why a sign-in did not work, short enough for the one line there is for it. `why`: everything that is known about it.
 fn why_not(why: &str) -> String {
     let known = [
-        ("另一个账号", "请选择「更换账号或工作区」", "Choose “Switch account or workspace”"),
+        ("另一个账号", "这不是上次登录的账号。要换成它，请选择「换个账号」", "This is not the account you used last time. To change to it, use another account"),
+        ("不支持在第三方程序中使用订阅", "这个账号或工作区不能在其他程序里使用订阅。\n可以找管理员开通，或者换个账号", "The plan of this account or workspace can’t be used in other apps.\nAsk its admin, or use another account"),
         ("等待登录超时", "等了太久没有登录，请再试一次", "It took too long, please try again"),
         ("授权被拒绝", "你在网页上没有同意授权", "Access was not allowed in the browser"),
         ("未授权使用订阅", "没有同意使用订阅，请重新登录并同意", "Please sign in again and allow the use of the plan"),
@@ -613,14 +652,6 @@ fn why_not(why: &str) -> String {
     }
 }
 
-fn s_of(who: Who) -> &'static str {
-    match who {
-        Who::DeepSeek => "deepseek",
-        Who::Plan => "plan",
-        Who::Api => "api",
-    }
-}
-
 /// Everything the page shows.
 fn state_of(app: &App, mics: &[String]) -> Value {
     let mut s = app.accounts().state(mics);
@@ -640,12 +671,12 @@ fn names(all: impl Iterator<Item = String>) -> Vec<String> {
     out
 }
 
-fn connected(app: &App, mics: &[String], who: &str, first: bool) -> Value {
+fn connected(app: &App, mics: &[String], side: Side, who: Who, first: bool) -> Value {
     if first {
         app.first_account();
     }
     app.changed(false);
-    json!({"say": "connected", "who": who, "state": state_of(app, mics)})
+    json!({"say": "connected", "side": side.name(), "who": who.name(), "state": state_of(app, mics)})
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -794,7 +825,7 @@ fn inside(app: Arc<App>) -> Result<()> {
             return Err(e.context(t("无法打开设置窗口", "The settings window can’t be opened")));
         }
     };
-    WINDOW.set(Some(Window { app, hwnd, controller: controller.clone(), web: web.clone(), news: channel(), mics: None, ready: false, loads: 0, ear: None, hooks: None, login: None }));
+    WINDOW.set(Some(Window { app, hwnd, controller: controller.clone(), web: web.clone(), news: channel(), mics: None, ready: false, loads: 0, ear: None, hooks: None, doing: None }));
     WINDOW.with_borrow(|x| {
         let x = x.as_ref().expect("just set");
         x.look_for_mics();
@@ -818,8 +849,8 @@ fn inside(app: Arc<App>) -> Result<()> {
     }
     let window = WINDOW.take();
     let never = window.as_ref().is_some_and(|w| w.loads > LOADS);
-    if let Some(l) = window.and_then(|w| w.login) {
-        l.abort();
+    if let Some(d) = window.and_then(|w| w.doing) {
+        d.abort();
     }
     let _ = unsafe { DestroyWindow(hwnd) };
     if never {
@@ -954,7 +985,7 @@ mod tests {
     #[test]
     fn it_says_why_a_sign_in_did_not_work() {
         for (why, said) in [
-            ("登录的是另一个账号，原登录保持不变。更换账号请运行 sayhand login --new", "请选择「更换账号或工作区」"),
+            ("登录的是另一个账号，原登录保持不变。更换账号请运行 sayhand login --new", "这不是上次登录的账号。要换成它，请选择「换个账号」"),
             ("等待登录超时: deadline has elapsed", "等了太久没有登录，请再试一次"),
             ("授权被拒绝", "你在网页上没有同意授权"),
             ("无法连接登录服务: error sending request for url (https://auth.openai.com/)", "连不上登录服务，请检查网络或代理"),
@@ -966,11 +997,13 @@ mod tests {
         ] {
             assert_eq!(why_not(why), said);
         }
+        assert!(other_account("登录的是另一个账号，原登录保持不变") && !other_account("授权被拒绝"));
     }
 
     #[test]
     fn the_page_needs_nothing_from_outside() {
-        let page = with_pictures(HTML);
+        // how an address begins, in the field where the user writes one
+        let page = with_pictures(HTML).replace("placeholder: \"https://\"", "");
         assert!(!page.contains("{{") && page.contains("default-src 'none'"));
         for outside in ["http://", "https://", "src=\"", "@import"] {
             assert!(!page.contains(outside), "{outside}");

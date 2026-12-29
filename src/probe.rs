@@ -7,7 +7,8 @@
 use crate::auth::Auth;
 use crate::key::Safe;
 use crate::ui::t;
-use crate::wire::{self, Answering, BadAddress, Depth, Extra, Format, Manner};
+use crate::wire::{self, Answering, BadAddress, Depth, Extra, Format, Manner, Service as Working};
+pub use crate::wire::Places;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
@@ -34,26 +35,6 @@ const HALF: i32 = 26;
 const BLOCKS: [(&str, [u8; 3], (i32, i32)); 3] = [("yellow", [0, 205, 250], (212, 118)), ("purple", [190, 40, 140], (871, 243)), ("black", [20, 20, 20], (498, 507))];
 const COLORS: [&str; 7] = ["red", "green", "blue", "yellow", "purple", "orange", "black"];
 
-/// The numbers in which a model says where something is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Places {
-    #[default]
-    Pixels,
-    /// From 0 to 1000 in both directions, whatever the size: 千问, Gemini.
-    Thousandths,
-}
-
-impl Places {
-    /// Where that is on a picture of this size, in pixels.
-    pub fn pixel(self, (x, y): (f64, f64), (w, h): (u32, u32)) -> (f64, f64) {
-        match self {
-            Self::Pixels => (x, y),
-            Self::Thousandths => (x * w as f64 / 1000.0, y * h as f64 / 1000.0),
-        }
-    }
-}
-
 /// How to work with it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Found {
@@ -72,6 +53,10 @@ pub struct Found {
 }
 
 impl Found {
+    pub fn service(&self) -> Working {
+        Working::new(&self.address, self.manner.clone(), self.places, self.thinks)
+    }
+
     /// What came of it, for whoever has asked for it.
     pub fn text(&self) -> String {
         let s = seconds(self.ms);

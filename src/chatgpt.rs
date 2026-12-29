@@ -165,11 +165,13 @@ fn trouble(v: &Value) -> Trouble {
     Trouble { code: first(&["code", "error", "type"]), param: first(&["param"]), text: first(&["message", "error_description", "detail"]) }
 }
 
+const NOT_ELIGIBLE: &str = "subscription_sharing_user_not_eligible";
+
 /// Errors after which asking again is of no use until the user has done something.
 fn final_word(code: &str) -> Option<String> {
     Some(match code {
         "subscription_sharing_usage_limit_exceeded" => format!("ChatGPT 订阅额度已用完，或达到为本程序设置的上限：{USAGE}"),
-        "subscription_sharing_user_not_eligible" => "该 ChatGPT 账号或工作区不支持在第三方程序中使用订阅".into(),
+        NOT_ELIGIBLE => "该 ChatGPT 账号或工作区不支持在第三方程序中使用订阅".into(),
         "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context" => {
             format!("登录时未授权使用订阅，{LOGIN} 并在网页上同意")
         }
@@ -395,6 +397,15 @@ impl Plan {
             bail!("无法获取模型列表：HTTP {st} {} {}", t.code, self.redact(&t.text));
         }
         listed(&v)
+    }
+
+    /// Whether this account may be used here at all, as far as the service says so without being asked for work: a workspace may not allow it.
+    /// Anything else that goes wrong is no reason to turn the user away.
+    pub async fn allowed(self: &Arc<Self>) -> Result<()> {
+        match tokio::time::timeout(Duration::from_secs(8), self.models()).await {
+            Ok(Err(e)) if format!("{e:#}").contains(NOT_ELIGIBLE) => bail!(final_word(NOT_ELIGIBLE).unwrap_or_default()),
+            _ => Ok(()),
+        }
     }
 
     pub fn redact(&self, s: &str) -> String {
@@ -652,13 +663,16 @@ pub async fn logout() -> Result<()> {
     Ok(())
 }
 
-pub fn registered() -> bool {
-    Store::usual().and_then(|store| store.load()).is_ok_and(|s| s.is_some_and(|s| !s.client.is_empty()))
-}
-
 /// Somebody is signed in and has agreed to the use of the plan. Does not go online.
 pub fn signed_in() -> bool {
     Plan::open().is_ok()
+}
+
+/// Whose account it is, as the user knows it; empty if that was not told. None: nobody is signed in.
+pub fn mail() -> Option<String> {
+    let p = Plan::open().ok()?;
+    let s = p.saved.lock().unwrap();
+    Some(s.email.clone())
 }
 
 /// One line for `check`; does not go online.
