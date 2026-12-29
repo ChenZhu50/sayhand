@@ -15,32 +15,75 @@ Operate a Windows PC by voice. You say what you want; a model looks at screensho
 - **It works with any program.** It only sees screenshots and only sends mouse and keyboard input. No browser extension, no accessibility API.
 - **No window in your way.** There is only a small ball at the top of the screen. While it works, the name of the task and a stop button appear beside it.
 
-Written in Rust. Works with OpenAI (an API key or a ChatGPT plan) and DeepSeek; other services with a compatible Responses API can be added.
+Written in Rust. Works with OpenAI (an API key or a ChatGPT plan) and DeepSeek, or with an API of your own.
 
 > [!WARNING]
 > A language model operates your PC for real. It can misread the screen and click the wrong thing. Screenshots and what you say are sent to the model provider you choose. Read [Safety](#safety) and [Privacy](#privacy) first.
 
 ## Getting started
 
-1. **Download.** Open [Releases](https://github.com/Lenfaa/SayHand/releases/latest) and, under Assets, click the file whose name ends in `windows-x64.zip`. Right-click it, choose "Extract All" and unpack it into a folder of its own. Do not run it from inside the zip.
-2. **Open it.** Double-click `sayhand.exe`. If "Windows protected your PC" appears, that is because the program is not code-signed. Make sure it came from the link above, then click "More info" and "Run anyway".
-3. **Follow the window.** Choose the language, connect an account, choose the microphone and how to talk. Each step can be skipped and changed later in the settings.
-4. **Say something.** Hold `F8`, say "open Notepad" and let go.
-5. **Stop whenever you like.** Press `Esc` twice, or click the square beside the ball.
+1. **Download.** Open the [download page](https://github.com/Lenfaa/SayHand/releases/latest) and click the file whose name ends in `windows-x64.zip`.
+2. **Unpack it.** Right-click the file and choose "Extract All".
+3. **Open it.** In the new folder, double-click `sayhand.exe`. If "Windows protected your PC" appears, make sure the file came from the link above, then click "More info" and "Run anyway". It appears because the program is not code-signed.
+4. **Choose the action model.** It looks at the screen and moves the mouse. OpenAI and DeepSeek are recommended: click one of them and enter an API key, see below.
+5. **Choose the speech model.** It writes down what you say. With an API key it is chosen for you, and this step does not appear.
+6. **Choose the microphone and how to talk.** If you are not sure, just click "Continue".
+7. **Say something.** Hold `F8`, say "open Notepad" and let go.
+8. **Stop whenever you like.** Press `Esc` twice, or click the square beside the ball.
 
-| Connect an account | Enter the API key | How to talk | Ready |
+Steps 4 to 6 can be skipped and changed later in the settings.
+
+| Action model | API key | How to talk | Ready |
 |:---:|:---:|:---:|:---:|
-| <img src="docs/images/account-en.png" width="200" alt="Connect an account: DeepSeek, ChatGPT plan, OpenAI API"> | <img src="docs/images/key-en.png" width="200" alt="The field for the API key with Paste, Get an API key and Connect"> | <img src="docs/images/talk-en.png" width="200" alt="How to talk: Hold to talk or Just talk, shortcut F8"> | <img src="docs/images/ready-en.png" width="200" alt="Hold F8 and talk"> |
+| <img src="docs/images/account-en.png" width="200" alt="Action model: OpenAI API and DeepSeek API are recommended, below them ChatGPT plan and Custom API"> | <img src="docs/images/key-en.png" width="200" alt="The field for the API key with Paste, Get an API key and Connect"> | <img src="docs/images/talk-en.png" width="200" alt="How to talk: Hold to talk or Just talk, shortcut F8"> | <img src="docs/images/ready-en.png" width="200" alt="Hold F8 and talk"> |
 
-You need one of these accounts:
+### Entering an API key
 
-| | How to connect | Needed for speech |
-|---|---|---|
-| DeepSeek | Click "Get an API key", sign in on the page that opens and create a key. Copy it, come back, click "Paste", then "Connect" | nothing else |
-| ChatGPT plan (Plus, Pro) | Click "Continue with ChatGPT" and sign in in your browser | Speech is not part of the plan. Connect an OpenAI or DeepSeek API key as well, otherwise you can only type |
-| OpenAI API | as with DeepSeek | nothing else |
+An API key is a long line of characters from the provider that lets a program use your account, so do not give it to anyone.
 
-API keys are charged by use, separately from a ChatGPT plan, and the account needs credit. DeepSeek is much cheaper and suits short, clear jobs such as opening programs, looking things up or changing a setting. For complex or precise work, use GPT.
+1. Click OpenAI or DeepSeek.
+2. Click "Get an API key", sign in on the page that opens, create a key and copy it.
+3. Come back to SayHand, click "Paste", then "Connect".
+
+API keys are charged by use, and the account needs credit. DeepSeek is much cheaper and suits short, clear jobs such as opening programs, looking things up or changing a setting. For complex or precise work, use GPT, which means choosing OpenAI.
+
+### Using a ChatGPT plan
+
+With ChatGPT Plus or Pro, the plan can do the actions as well.
+
+1. When you choose the action model, click "ChatGPT plan".
+2. Sign in on the page that opens.
+3. The plan does not include speech, so choose a speech model and enter its API key. If you only want to type, click "Not now, I'll type".
+
+<p align="center">
+  <img src="docs/images/hearing-en.png" width="200" alt="Speech model: OpenAI API, DeepSeek API, Custom API, or not now and type">
+</p>
+
+### Action and speech are chosen separately
+
+The two models can come from different providers, for example GPT for the actions and DeepSeek for speech.
+
+To change them:
+
+1. Right-click the ball and open the settings.
+2. Click "Action model" or "Speech model".
+3. Click GPT, DeepSeek or "Custom" at the top.
+
+### Using your own API
+
+1. Open the settings, click "Action model", then "Custom".
+2. Enter the address and the API key you got from the provider.
+3. Under "Model", choose one that can see pictures. If no list appears, type its name.
+4. Click "Test" and wait until it says that it works.
+5. Click "Use it".
+
+| Address and key | With several providers |
+|:---:|:---:|
+| <img src="docs/images/own-en.png" width="200" alt="Add a provider: address, API key, model, name, and Test below"> | <img src="docs/images/services-en.png" width="200" alt="Custom: two example providers, each with Edit, and below them Add and Response speed"> |
+
+To add another provider, click "Add". Click any of them in the list to change to it; the key does not have to be entered again. "Edit" beside it changes or deletes it.
+
+Speech can use your own API as well: enter it the same way under "Speech model"; for a provider that is there already, only choose a model for speech. Only a few providers have really been connected so far, see [Known limits](#known-limits).
 
 **Requirements:** Windows 10 version 2004 or later, or Windows 11, x64. The settings window needs [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which is part of Windows 11. Developed and tested on Windows 11 only.
 
@@ -57,7 +100,7 @@ Most of the time there is only the ball at the top of the screen. (These picture
 
 | To | Do this |
 |---|---|
-| Talk | Hold `F8`. You can choose another key, such as the right `Ctrl`, a side button of the mouse or `Ctrl+Alt`, or keep the microphone open and just talk |
+| Talk | Hold `F8`. You can choose another key, such as the right `Ctrl`, a side button of the mouse or `Ctrl+Alt`, or choose "Just talk", which needs no key |
 | Type | Click the ball at the top of the screen |
 | Stop | Press `Esc` twice, click the stop button, or say "stop" (while holding the key, if you talk that way) |
 | Pause, resume | `Ctrl+Alt+Shift+F9` |
@@ -67,8 +110,13 @@ Most of the time there is only the ball at the top of the screen. (These picture
 | Open the settings | Right-click the ball or the taskbar icon |
 
 <p align="center">
-  <img src="docs/images/settings-en.png" width="300" alt="The settings window: model, speed, how to talk, shortcut, microphone, pointer speed, preferences, account, language">
+  <img src="docs/images/settings-en.png" width="300" alt="The settings window: action model, speech model, how to talk, shortcut, microphone, pointer speed, preferences, language">
 </p>
+
+There are two speeds in the settings:
+
+- **Response speed**, under "Action model": how quickly the model answers. "Fast" is quicker and uses more of your plan, money or tokens. If your GPT account has no fast mode, "Normal" is used instead and the settings say so.
+- **Pointer speed:** how fast the pointer moves.
 
 The settings window has only what is needed most. Everything else is in `settings.toml`, and the [settings guide](defaults/SETTINGS.md) explains each entry. If you would rather not edit it yourself, press "Let your AI change it" in the settings window, give the copied text to an AI that can edit files on your PC, and say what you want.
 
@@ -87,7 +135,7 @@ The program only takes screenshots and only sends mouse and keyboard input. One 
 
 ## Speed and cost
 
-December 2026, one Windows 11 PC, 2560x1440 display, home connection. Small samples, measured on development versions; v0.2.0 itself has had a short trial on a real PC, but no systematic new measurement.
+December 2026, one Windows 11 PC, 2560x1440 display, home connection. Small samples, measured on development versions and not systematically repeated with this one.
 
 | | |
 |---|---|
@@ -97,7 +145,13 @@ December 2026, one Windows 11 PC, 2560x1440 display, home connection. Small samp
 | Microphone always open (GPT Live) | another 0.05 USD per minute |
 | DeepSeek compared with GPT, six simulated everyday tasks | 228 s against 171 s, at about 1/12 of the cost (measured with light reasoning, which is now off by default; not repeated) |
 
-At published prices, "Normal" in the settings costs about half as much as "Fast". It may be slower; how much has not been measured. All costs are estimates, not bills. You can set a limit under `[budget]` in `settings.toml`; by default there is none.
+"Normal" as the response speed is somewhat slower; how much has not been measured systematically:
+
+- **GPT:** at published prices, "Normal" costs about half as much as "Fast". "Fast" is the default.
+- **DeepSeek:** "Fast" asks every question about the screen twice at the same time and takes the quicker answer. "Normal" asks once and, worked out from logs, costs about half. "Fast" is the default.
+- **Your own API:** the same as DeepSeek, but "Normal" is the default.
+
+ All costs are estimates, not bills. You can set a limit under `[budget]` in `settings.toml`; by default there is none.
 
 ## Safety
 
@@ -112,10 +166,11 @@ At published prices, "Normal" in the settings costs about half as much as "Fast"
 This project has no server and collects no data. Data goes from your PC directly to the provider you choose, under your account and that provider's terms:
 
 - **Every step:** a screenshot of one display, the text of the conversation and your preferences. Requests to OpenAI are sent with `store: false`; the provider's own retention rules still apply.
-- **After a task:** what you said during it and the steps that were taken (no screenshots), to write the history and preferences described below.
+- **Your own API:** all of this goes to the address you entered. A key entered in the window is sent only to the address it was entered with.
+- **After a task:** some more text is sent in the background to write the history and preferences described below, but no screenshots. Preferences are looked for only in what you said. For the history, it sends what you said, the steps that were taken, and what the assistant answered and noted, which may contain text from the screen; of what it typed for you, only the length.
 - **Holding a key to talk:** only the sound while you hold it.
 - **Just talking, GPT:** the sound of the microphone for as long as the session is open; with `watch = true`, the screen as well.
-- **Just talking, DeepSeek:** any sound your PC takes for a voice, whoever is speaking, is sent for transcription. The last seven lines are used as text to decide whether the assistant was meant. The first sentence after a quiet minute is sent together with a screenshot, before it is known whether it was meant for the assistant; `ahead = false` prevents this.
+- **Just talking, DeepSeek or your own API:** any sound your PC takes for a voice, whoever is speaking, is sent for transcription. The last seven lines are used as text to decide whether the assistant was meant. When DeepSeek is the action model and the response speed is "Fast", the first sentence after a quiet minute is sent together with a screenshot, before it is known whether it was meant for the assistant; "Normal" or `ahead = false` prevents this.
 
 What stays on your PC:
 
@@ -126,16 +181,19 @@ What stays on your PC:
 ## Known limits
 
 - It hears only the microphone, not the sound your PC plays.
+- **With "Custom", only the addresses of OpenAI and DeepSeek have really been connected.** Qwen (Alibaba Cloud), Doubao, Kimi, Zhipu, Gemini, Claude, OpenRouter, SiliconFlow, Ollama and others have not: the support for them follows their public documentation and has been tested only with stand-ins. Go by what "Test" says.
+- Noticing that an account has no fast mode has been tested only with stand-ins, too.
 - DeepSeek still sometimes clicks beside small targets and is clearly weaker than GPT at long tasks.
 - The look before a click covers only the area around the target. It cannot rule out wrong clicks.
-- When you just talk without holding a key, what other people say is sometimes taken for a command.
+- With "Just talk", what other people say is sometimes taken for a command.
 - Looking back suits small messages on a still screen. If the background keeps moving, such as a live wallpaper, a window that has just closed may be found only in part or not at all, and the model may be told wrongly that nothing appeared. In very large windows, small text may be unreadable.
 - It sees one display at a time; it can switch.
 - On a 4K display at 100% scaling, small text is hard to read for GPT.
 - Protected content (DRM video, some password managers) is black in the screenshots.
 - Stopping and confirming by voice works in Chinese and English; in other languages, use the buttons or shortcuts. A change of mind ("no, wait") is recognised at once only in Chinese; in other languages it takes effect with the model's next answer.
 - The interface is in Chinese and English, but the help of the command line and most of the prompts are in Chinese. You can speak any language.
-- Remote desktop sessions, virtual machines and some laptops with two graphics cards may not allow screen capture.
+- Some laptops with two graphics cards do not allow the usual way of capturing the screen. A slower one is then used instead, with at most 10 pictures a second. This has not yet been tried on a PC with that problem.
+- Screen capture may not work in remote desktop sessions and virtual machines.
 - No x86 or ARM64 build.
 
 ## More
@@ -165,7 +223,7 @@ With `sayhand.com` beside `sayhand.exe`, it can be used in a terminal:
 In this order:
 
 1. The key entered in the settings window, stored in `%USERPROFILE%\.sayhand\<variable>.dat`. Once disconnected there, keys of the same name in the places below are not used either
-2. The environment variable `OPENAI_API_KEY` or `DEEPSEEK_API_KEY`; `key_env` changes the name
+2. The environment variable `OPENAI_API_KEY` or `DEEPSEEK_API_KEY`; `key_env` changes the name. For your own API it is `SAYHAND_KEY_<ID in capitals>`; the ID is explained in the [settings guide](defaults/SETTINGS.md)
 3. The user environment in the registry, so a variable set a moment ago works without a new terminal
 4. A `.env` file beside `settings.toml`, see [.env.example](.env.example)
 
@@ -174,11 +232,21 @@ In this order:
 </details>
 
 <details>
-<summary><b>Using a ChatGPT plan</b></summary>
+<summary><b>What your own API has to offer</b></summary>
+
+- **Action model:** OpenAI Responses, OpenAI Chat Completions or Anthropic Messages. The model has to be able to see pictures.
+- **Speech model:** a transcription endpoint that takes a recording, a chat model that can listen, or the live endpoints of OpenAI and Alibaba Cloud.
+- **You do not choose the format.** "Test" finds it out and keeps it on your PC; it is tried again only when the address or the model changes. A test sends a few real requests and uses a little credit. They contain a picture made by the program and a sentence read aloud by Windows, nothing of your screen.
+- There can be any number of providers, each with its own key. How they are written down is explained in the [settings guide](defaults/SETTINGS.md).
+
+</details>
+
+<details>
+<summary><b>More about the ChatGPT plan</b></summary>
 
 This uses OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc), which is offered for open-source projects and for personal projects that run locally. It is a preview, for Plus and Pro.
 
-To switch accounts or workspaces, choose **Switch account or workspace** on the GPT page under Settings → Account. If the browser denies access after you sign out, return to the SayHand sign-in page and choose the same option. Sign in on the newly opened page.
+To switch accounts or workspaces, open the settings, click "Action model", then "Change" beside "ChatGPT plan". If the browser denies access after you sign out, return to the SayHand sign-in page, click "Use another account" and sign in on the newly opened page.
 
 Requests count against your own plan; see your [usage](https://chatgpt.com/settings/usage). The same screenshot request took 0.36 s longer in the median than with an API key (12 pairs). When the limit of the plan is reached the session ends; the program never switches to a paid API key by itself. OpenAI's [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) apply, for example: only your own account, no sharing or reselling.
 
@@ -218,7 +286,7 @@ Install and set up SayHand (https://github.com/Lenfaa/SayHand) on my Windows PC.
 1. Read README.en.md and defaults/SETTINGS.md.
 2. Download the latest release, unpack it into a folder of its own and run .\sayhand check there.
    If there is no release, check for Rust (MSVC), VS 2022 Build Tools (C++) and CMake, tell me what is missing, then build with cargo build --release.
-3. Do not ask me to paste a key into the chat. Let me double-click sayhand.exe and enter it myself under Account.
+3. Do not ask me to paste a key into the chat. Let me double-click sayhand.exe and enter it myself under "Action model" and "Speech model".
 4. If the microphone is wrong, run .\sayhand mic, then set [audio] microphone.
 5. To see what it would do first, use .\sayhand run, which is a dry run. Add --execute only when I clearly ask for it.
 ```
