@@ -164,6 +164,10 @@ impl Next {
     pub fn last(&self) -> bool {
         self.0.load(Ordering::Relaxed) == Self::NONE_COMES
     }
+    /// Nothing comes after it but waiting for the screen, which always ends an answer.
+    pub fn waits(&self) -> bool {
+        self.get() == Self::WAIT
+    }
     /// The user has said something, and nothing is left but to wait: they need not wait for that too.
     pub fn spoken(&self, yes: bool) {
         self.1.store(yes, Ordering::Relaxed);
@@ -208,7 +212,7 @@ pub struct Outcome {
     pub kind: Kind,
     /// The next step of the same answer was waiting, so nobody looked for long whether the screen reacted.
     pub hurried: bool,
-    /// A pause that turned out to be the last step: it went by the screen and not by its time.
+    /// A pause that turned out to be the last step, or to have only a wait after it: it went by the screen and not by its time.
     pub rested: bool,
     /// The target did not look as it had on the model's picture, and was pressed even so.
     pub drifted: bool,
@@ -848,7 +852,7 @@ impl Executor {
                 let (before, from) = (self.store.latest(), if self.follows { self.last_press } else { Instant::now() });
                 let ms = Duration::from_millis(*ms);
                 // how long something is held down may well be what is meant
-                if self.pass_until(gen_, from + ms, |h| !h.grip.holds() && (h.next.last() || h.next.is_spoken()))? {
+                if self.pass_until(gen_, from + ms, |h| !h.grip.holds() && (h.next.last() || h.next.waits() || h.next.is_spoken()))? {
                     self.rested = true;
                     let s = Settle::after_a_step(self.settle.quiet, self.short);
                     self.rest(gen_, from, Settle { first: s.first.min(ms), ..s })?;
@@ -1579,6 +1583,49 @@ mod tests {
         let r = rig(Speed::Fast);
         r.go(Action::Hold { keys: "w".into() });
         r.next.none_comes();
+        let (_, rested, took) = r.then(Action::Pause { ms: 600 });
+        assert!(!rested && took >= 500, "{took}");
+    }
+
+    #[test]
+    fn a_pause_with_only_a_wait_after_it_goes_by_the_screen() {
+        let wait = || Action::Wait { on: crate::action::WaitFor::Screen };
+        let clicked = || {
+            let r = rig(Speed::Fast);
+            r.next.set(Some(&Action::Pause { ms: 3000 }), false);
+            r.go(Action::Click { x: 400, y: 300 });
+            r
+        };
+        let r = clicked();
+        r.next.set(Some(&wait()), false);
+        r.changes_after(100);
+        let (kind, rested, took) = r.then(Action::Pause { ms: 3000 });
+        assert!(kind == Kind::Done { changed: true } && rested && (80..400).contains(&took), "it changed and came to rest: {took}");
+        r.next.none_comes();
+        let (_, _, took) = r.then(wait());
+        assert!(took < 200, "that was waited for already: {took}");
+        // with nothing done before it in this answer the time runs from now on, and not from the last press
+        nap(300);
+        r.next.set(Some(&wait()), false);
+        let t = Instant::now();
+        let rested = r.outcome(Action::Pause { ms: 900 }).rested;
+        let took = t.elapsed().as_millis();
+        assert!(rested && (700..1100).contains(&took), "nobody is asked again at once about the same picture: {took}");
+        // the wait may turn up only on the way
+        let r = clicked();
+        r.next.set(None, false);
+        let next = r.next.clone();
+        std::thread::spawn(move || {
+            nap(200);
+            next.set(Some(&wait()), false);
+        });
+        r.changes_after(50);
+        let (_, rested, took) = r.then(Action::Pause { ms: 3000 });
+        assert!(rested && (180..500).contains(&took), "{took}");
+        // what is held down stays down for as long as was asked for
+        let r = rig(Speed::Fast);
+        r.go(Action::Hold { keys: "w".into() });
+        r.next.set(Some(&wait()), false);
         let (_, rested, took) = r.then(Action::Pause { ms: 600 });
         assert!(!rested && took >= 500, "{took}");
     }
