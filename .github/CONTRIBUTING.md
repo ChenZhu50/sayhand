@@ -15,6 +15,7 @@
 - 新的设置页、开关和选项。能自动判断的就自动判断，设置越少越好。
 - 给某个服务商单独做一页。兼容的服务用设置里的“自定义”连接。
 - 听电脑里播放的声音。
+- 分辨是谁在说话，例如声纹识别。
 - 绕过屏幕去办事，例如写死几句话或几个软件，或者在后台调用别的 agent。SayHand 要像人一样看屏幕、用鼠标键盘。
 - 由程序代替模型判断任务该不该停。
 - 只为跑分做的优化。
@@ -62,6 +63,7 @@ Thank you for helping! Please read this page before you start, so that no work i
 - New settings pages, switches and options. What can be worked out automatically should be; the fewer settings, the better.
 - A separate page for one provider. Compatible services are connected with "Custom" in the settings.
 - Listening to the sound the PC plays.
+- Telling apart who is speaking, for example with voiceprints.
 - Getting things done without the screen, such as fixed phrases or a fixed list of apps, or calling other agents in the background. SayHand should look at the screen and use the mouse and keyboard, as a person does.
 - The program deciding in place of the model whether a task should stop.
 - Tuning only for a benchmark.
