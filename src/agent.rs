@@ -3808,6 +3808,10 @@ impl Agent {
             Kind::Done { .. } if self.practice => "practice run, not really carried out; treat it as done".into(),
             Kind::Done { .. } if times > 1 => format!("done; you have pressed at this place {times} times now{}", if o.drifted { DRIFTED } else { "" }),
             Kind::Done { .. } if o.drifted => format!("done{DRIFTED}"),
+            // it is told what to do instead, or next time it puts a useless step after the pause, so that it takes its time
+            Kind::Done { .. } if o.rested && a.queue.front().is_some_and(|q| matches!(q.action, Action::Wait { .. })) => {
+                "done; with only a wait after it, it did not go by its time: the next picture was taken once the screen was at rest. If that is too early, just wait again, with no other step".into()
+            }
             Kind::Done { .. } if o.rested => "done; as the last step it did not go by its time: the next picture was taken once the screen was at rest".into(),
             Kind::Done { .. } => "done".into(),
             Kind::Stale((why, _)) => format!("skipped, nothing was pressed: {why}"),

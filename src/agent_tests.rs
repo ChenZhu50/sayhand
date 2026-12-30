@@ -2037,6 +2037,20 @@ async fn the_hands_learn_that_a_pause_is_the_last_step() {
 }
 
 #[tokio::test]
+async fn after_a_pause_with_a_wait_it_is_enough_to_wait_again() {
+    let mut r = rig("pause-wait");
+    r.hear("打开第一个结果", 0.9, 0.9);
+    let id = r.flight();
+    r.answers(id, vec![click(100, 100), Action::Pause { ms: 1400 }, Action::Wait { on: WaitFor::Screen }]);
+    assert!(!r.a.next.waits(), "the pause comes first");
+    r.executor(Kind::Done { changed: true }, true);
+    assert!(r.a.next.waits(), "the pause is under way, and only the wait is left");
+    let step = r.a.acting.as_ref().unwrap().running.unwrap();
+    r.a.on_executed(Outcome { step, kind: Kind::Done { changed: false }, hurried: false, rested: true, drifted: false, notes: Default::default(), started: None, acted: Instant::now() });
+    assert!(r.log().contains("pause(1400) -> done; with only a wait after it, it did not go by its time"), "{}", r.log());
+}
+
+#[tokio::test]
 async fn one_answer_can_press_several_targets() {
     let mut r = rig("row");
     r.hear("把这五个都点一遍", 0.9, 0.9);
@@ -2313,11 +2327,11 @@ fn with_a_hand(r: &mut Rig, closer: Option<crate::executor::Closer>) -> Arc<Sim>
 /// them, as slowly as measured: 850 ms for the first step, and about 13 tokens of 5 ms each for every further one.
 /// Returns the seconds from the first question to the end, and how many questions it took.
 async fn keypad(name: &str, per_answer: usize, session: bool) -> (f64, usize) {
-    keypad_with(name, per_answer, session, None).await
+    keypad_with(name, per_answer, session, &[]).await
 }
 
 /// `last`: what the model writes after the steps of each answer.
-async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<(&'static str, Value)>) -> (f64, usize) {
+async fn keypad_with(name: &str, per_answer: usize, session: bool, last: &[(&'static str, Value)]) -> (f64, usize) {
     const AT: [(i32, i32); 6] = [(740, 435), (970, 435), (1200, 435), (740, 575), (970, 575), (1200, 575)];
     let ms = Duration::from_millis;
     let mut r = rig(name);
@@ -2327,7 +2341,7 @@ async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<
     let press = |(x, y): (i32, i32)| ("click", json!({"x": k(x), "y": k(y)}));
     let mut todo: Vec<(&'static str, Value)> = [3, 1, 6, 2, 5, 4].iter().map(|&n: &usize| press(AT[n - 1])).collect();
     todo.extend([press((860, 726)), ("type_text", json!({"text": "收到"})), ("hotkey", json!({"keys": "enter"}))]);
-    let script: Script = Arc::new(std::sync::Mutex::new(todo.chunks(per_answer).map(|c| [c, last.as_slice()].concat()).collect()));
+    let script: Script = Arc::new(std::sync::Mutex::new(todo.chunks(per_answer).map(|c| [c, last].concat()).collect()));
     let mut questions = if session {
         r.on_a_line(move |_| Some(stream(&script.lock().unwrap().pop_front().unwrap_or_else(waits), 850))).await
     } else {
@@ -2365,12 +2379,13 @@ async fn keypad_with(name: &str, per_answer: usize, session: bool, last: Option<
     (took.expect("it got there").as_secs_f64(), asked)
 }
 
-/// Nothing waits for the end of a pause that nothing comes after.
+/// Nothing waits for the end of a pause that nothing comes after, or only a wait.
 #[tokio::test]
 async fn a_pause_at_the_end_of_every_answer_costs_next_to_nothing() {
     let (plain, _) = keypad("keypad-plain", 1, true).await;
-    for (name, last) in [("keypad-pause", ("pause", json!({"ms": 1200}))), ("keypad-wait", ("wait", json!({"for": "screen"})))] {
-        let (s, asked) = keypad_with(name, 1, true, Some(last)).await;
+    let (pause, wait) = (("pause", json!({"ms": 1200})), ("wait", json!({"for": "screen"})));
+    for (name, last) in [("keypad-pause", vec![pause.clone()]), ("keypad-wait", vec![wait.clone()]), ("keypad-pause-wait", vec![pause, wait])] {
+        let (s, asked) = keypad_with(name, 1, true, &last).await;
         println!("{name}: {s:.1} s, without it {plain:.1} s");
         assert!(asked >= 9 && s < plain + 3.0, "{s:.1} s, without it {plain:.1} s");
     }
